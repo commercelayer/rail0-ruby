@@ -11,7 +11,7 @@ GEM
       public_suffix (>= 2.0.2, < 8.0)
     ast (2.4.3)
     base64 (0.3.0)
-    bigdecimal (4.1.3)
+    bigdecimal (4.1.4)
     bls12-381 (0.5.0)
       h2c (~> 0.4.0)
     crack (1.0.1)
@@ -39,10 +39,10 @@ GEM
     h2c (0.4.0)
       ecdsa (~> 1.2.0)
     hashdiff (1.3.0)
-    http-2 (1.3.0)
-    httpx (1.9.2)
-      http-2 (>= 1.2.0)
-    json (3.2.0)
+    http-2 (1.3.2)
+    httpx (1.9.5)
+      http-2 (>= 1.3.1)
+    json (3.3.1)
     keccak (1.3.3)
     konstructor (1.0.2)
     language_server-protocol (3.17.0.6)
@@ -65,7 +65,7 @@ GEM
       pkg-config (~> 1.5)
       rubyzip (~> 3.4)
     regexp_parser (2.13.4)
-    rexml (3.4.4)
+    rexml (3.4.8)
     rspec (3.13.2)
       rspec-core (~> 3.13.0)
       rspec-expectations (~> 3.13.0)
@@ -108,9 +108,10 @@ GEM
     unicode-display_width (3.3.0)
       unicode-emoji (~> 4.3)
     unicode-emoji (4.3.0)
-    webmock (4.0.0)
+    webmock (4.4.1)
       addressable (>= 2.8.0)
       crack (>= 0.4.6)
+      diff-lcs (>= 1.3, < 3)
       hashdiff (>= 0.4.0, < 2.0.0)
 
 PLATFORMS
@@ -131,7 +132,7 @@ CHECKSUMS
   addressable (2.10.0) sha256=5e13b9c001adf01dd65ad6e0d2a91d2bc07885c0ff2b83f48cbcd95e08d9de62
   ast (2.4.3) sha256=954615157c1d6a382bc27d690d973195e79db7f55e9765ac7c481c60bdb4d383
   base64 (0.3.0) sha256=27337aeabad6ffae05c265c450490628ef3ebd4b67be58257393227588f5a97b
-  bigdecimal (4.1.3) sha256=61ebe1e5e559bdc3cc6f2c0ee7f427321fc838f59611c294356eb04d6e21cf66
+  bigdecimal (4.1.4) sha256=786b23cdc1f7d300c68400d618781cf8c812a5eceb657e7792774569a8cae593
   bls12-381 (0.5.0) sha256=2b1604d77e64370b6b4c93dd75a242f74adac1d4d5d7ef8c515da33a84a46272
   bundler (4.0.11) sha256=5bcec0fb78302e48d02ee46f10ee6e6942be647ba5b44a6d1ddfda9a240ce785
   crack (1.0.1) sha256=ff4a10390cd31d66440b7524eb1841874db86201d5b70032028553130b6d4c7e
@@ -144,9 +145,9 @@ CHECKSUMS
   forwardable (1.4.0) sha256=f1cd40cc9812937980e1c76f1aa053660990a7c9b6a98fc37d945468afcce838
   h2c (0.4.0) sha256=1ef0d436a00606281a347c0b9891fe1f6f24a75b293cfd8932f219071f5b21a9
   hashdiff (1.3.0) sha256=0b6724b8f3fef3961acc09489b175698ce0b7fd22c9cc5aa559d280cc6b65649
-  http-2 (1.3.0) sha256=58fc8636c2b937b651853e9f6d9ada9fdaa8bf80b5a7d0333ce15653e5ca6ac1
-  httpx (1.9.2) sha256=5afa0ee69293c27b5c5b0acb2fe61ab8b521bc47f3ab1755d5b4fa9b05a16a9f
-  json (3.2.0) sha256=4a4e222a9ee6ffb296ab3171b6b39d85fec83afc4e7b57eee17edf68c74aec87
+  http-2 (1.3.2) sha256=6d02fcd67b92980d325b72d2d9c349c80fba49a0c363b0e0e35001b1c040578d
+  httpx (1.9.5) sha256=c21b8c8f2f5dffcb22a4cd42de79263e1f17b70cb96cc57b083cde40bc1ddb0a
+  json (3.3.1) sha256=004ae4a1c1b110632839e176f9307b9fba95852ec92b27fbfe897e09db94ba04
   keccak (1.3.3) sha256=970dcb1e78b8c3129ba2baff8a5baa5cebf391136db1f4018e8ccc9130794557
   konstructor (1.0.2) sha256=fd6ac9eb1dadc1e520e06042aa2ef0122d6a070e06cde86db5a54c0c7bfe2e31
   language_server-protocol (3.17.0.6) sha256=5ef2c0c138f8267e1bc631d3328347d354f96724b0af22f2c79516120443b7f0
@@ -165,7 +166,7 @@ CHECKSUMS
   rake (13.4.2) sha256=cb825b2bd5f1f8e91ca37bddb4b9aaf345551b4731da62949be002fa89283701
   rbsecp256k1 (6.0.2) sha256=a4288bfe6b4f897f75b956bf84c1c8e3ee1c1a92df3e038fbb6d700a0ba33dfb
   regexp_parser (2.13.4) sha256=1d0547814f57e6f00946957bd0ca201bc42f42cfb08eee89df60998aedcd8a3b
-  rexml (3.4.4) sha256=19e0a2c3425dfbf2d4fc1189747bdb2f849b6c5e74180401b15734bc97b5d142
+  rexml (3.4.8) sha256=bea035564803d2b68ec88d389c0adfc04f425ce1367b10e50b6eda70622ad5ee
   rspec (3.13.2) sha256=206284a08ad798e61f86d7ca3e376718d52c0bc944626b2349266f239f820587
   rspec-core (3.13.7) sha256=c64ff16d9788119805cbc6a3f4b6d87cc22417c2d25976a3330de136896b5469
   rspec-expectations (3.13.6) sha256=bf538ca6d367ff5b0d85a87fdb5c0c6038f2cd1308a0eeba07476caa02d22f35
@@ -180,7 +181,7 @@ CHECKSUMS
   siwe-rb (0.3.0) sha256=b4b76a25abc68b0ba7a2122f1d5b423d683ed0f7deb129f975f5b117d337e63f
   unicode-display_width (3.3.0) sha256=4b7aa66a4b11db50f6f7e98411215cd0dd10eaecb665d36eec5bcacb3fa0b613
   unicode-emoji (4.3.0) sha256=11c02fa73290378c066bb0562cd4c87d8e1b706fbbe0059ca12746a4244de8ce
-  webmock (4.0.0) sha256=134b1aec44c1b37e5835ce17baf1eb34179d40b870e82c0bb14895a418ae6e7a
+  webmock (4.4.1) sha256=60a19261666872a3d0e73243c9af19fd0905a56d92ee628aab07e68045e280f6
 
 BUNDLED WITH
   4.0.11
