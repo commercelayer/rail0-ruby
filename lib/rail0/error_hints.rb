@@ -33,6 +33,7 @@ module Rail0
     "siwe_proof_expired" => "get a fresh nonce and sign again",
     # Address-wide, not one token: "sign in again", not "that token is dead".
     "sessions_revoked" => "every session issued before this address's revoke-all cutoff is refused - sign in again",
+    "token_store_unavailable" => "the token denylist could not be written, so the token is still valid until it expires - retry",
     "config_hash_mismatch" => "the payment record and its on-chain deployment disagree — the payment cannot be operated as recorded",
     "payment_not_on_chain" => "the contract has no record of this payment — its opening transaction may never have confirmed",
     "unsupported_contract_version" => "the payment's RAIL0 deployment is newer or older than this gateway supports — upgrade the gateway",
