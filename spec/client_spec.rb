@@ -293,6 +293,26 @@ RSpec.describe Rail0::Client do
     end
   end
 
+  describe "auth.revoke" do
+    it "POSTs the token in the body to /auth/revoke and returns nil" do
+      stub = stub_request(:post, "#{BASE_URL}/auth/revoke")
+             .with(body: { token: "other.jwt.token" }.to_json)
+             .to_return(status: 200, body: "{}", headers: json_headers)
+      expect(client.auth.revoke(token: "other.jwt.token")).to be_nil
+      expect(stub).to have_been_requested
+    end
+
+    it "raises on 503 token_store_unavailable, since the token is still valid" do
+      stub_post("/auth/revoke",
+                { code: "token_store_unavailable", title: "Service unavailable", detail: "retry" },
+                status: 503)
+      expect { client.auth.revoke(token: "t") }.to raise_error(Rail0::ApiError) do |err|
+        expect(err.status).to eq(503)
+        expect(err.error).to eq("token_store_unavailable")
+      end
+    end
+  end
+
   describe "auth.login" do
     let(:key) { "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80" }
 

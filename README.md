@@ -272,6 +272,7 @@ nonce   = client.auth.nonce                                  # POST /auth/nonces
 session = client.auth.verify(message: siwe_msg, signature: sig)  # POST /auth — same hash as login
 client.auth.logout                                           # POST /auth/logout
 client.auth.revoke_all(private_key: "0x...", domain: "api.rail0.xyz")  # POST /auth/revoke_all
+client.auth.revoke(token: other_jwt)                         # POST /auth/revoke
 ```
 
 `logout` revokes **the token this client carries**, not every session for the address —
@@ -295,6 +296,15 @@ needs the same optional `eth`/`siwe-rb` gems. The proof carries its own statemen
 self-revoking: any token you hold dies too, so sign in again afterwards. It returns
 `{ revoked_all: true, cutoff_at: "<ISO-8601>" }`; `cutoff_at` is the field worth
 logging — it says exactly which sessions died, which `revoked_all: true` cannot.
+
+`revoke(token:)` is for a token this client does **not** carry — one kept by a script, a
+backend, another machine, or found in a log — like Commerce Layer's `POST /oauth/revoke`
+(RFC 7009). The token itself is the proof, so no session is needed. The effect is a logout
+with that token (`401 token_revoked` from then on; a write-mode token also ends the session
+it was minted from). It returns `nil` for an expired, malformed, foreign or already-revoked
+token too, so it cannot be used to probe which tokens are live; the error to handle is
+`503 token_store_unavailable` (`Rail0::ApiError`), which means the token is still valid —
+retry.
 
 ## Catalog (public)
 
@@ -1256,7 +1266,7 @@ Rail0::Client.new(
 ### Rate limits
 
 The gateway throttles two surfaces independently: the public, unauthenticated one **per
-IP** (100 requests / 60s by default — SIWE nonce + verify, `/auth/revoke_all`,
+IP** (100 requests / 60s by default — SIWE nonce + verify, `/auth/revoke_all`, `/auth/revoke`,
 `/payment_methods`, the catalog reads, `/health`) and everything authenticated **per session**, keyed on the
 JWT's subject (300 / 60s). Over budget it answers **429** with `code: "rate_limited"` and
 a `Retry-After`.

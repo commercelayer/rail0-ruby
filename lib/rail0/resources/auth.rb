@@ -83,6 +83,29 @@ module Rail0
         http.post("/auth/logout", {})
       end
 
+      # Revoke a token the caller holds, without it being this client's bearer
+      # (POST /auth/revoke): the equivalent of Commerce Layer's POST /oauth/revoke
+      # (RFC 7009).
+      #
+      # The token itself is the proof, so no session is needed and the client's own
+      # headers are irrelevant. It is for a token kept elsewhere — a script, a backend,
+      # another machine, a log — that {#logout} cannot reach, since logout ends only the
+      # bearer. The effect is a logout with that token: it is refused 401 token_revoked
+      # from then on, and a write-mode token also ends the session it was minted from.
+      #
+      # Returns nil for an expired, malformed, foreign or already-revoked token too:
+      # there is nothing to revoke, and one answer keeps the route from telling which
+      # tokens are live. The error worth handling is Rail0::ApiError 503
+      # token_store_unavailable: the denylist could not be written, so the token is
+      # STILL USABLE until it expires — retry.
+      #
+      # @param token [String] the JWT to revoke (a session or a write-mode token).
+      # @return [nil]
+      def revoke(token:)
+        http.post("/auth/revoke", { token: token })
+        nil
+      end
+
       # End EVERY session of the address controlled by +private_key+
       # (POST /auth/revoke_all).
       #
