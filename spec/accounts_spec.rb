@@ -64,7 +64,7 @@ RSpec.describe Rail0::Resources::Accounts do
 
     # The gateway answers an empty PATCH with 400; refusing it here saves the round trip.
     it "raises ArgumentError without sending anything when no field is given" do
-      expect { client.accounts.update(account_id) }.to raise_error(ArgumentError, /name, email, priority_tip or a payment window/)
+      expect { client.accounts.update(account_id) }.to raise_error(ArgumentError, /name, email, priority_tip, a payment window or email_notifications/)
       expect(a_request(:patch, path)).not_to have_been_made
     end
 
@@ -94,6 +94,34 @@ RSpec.describe Rail0::Resources::Accounts do
 
       expect(stub).to have_been_requested
       expect(result).to include(authorization_ttl: 172_800)
+    end
+
+    # The emailed topics: an Array ([] = no mail is a value, not an absence), or :default
+    # sent as null to put the account back on the default set.
+    it "sends email_notifications, [] as a value and :default as null" do
+      list = stub_request(:patch, path)
+             .with(body: { email_notifications: %w[payments.disputed payouts.failed] }.to_json)
+             .to_return(status: 200, body: profile.to_json, headers: { "Content-Type" => "application/json" })
+      client.accounts.update(account_id, email_notifications: [:"payments.disputed", "payouts.failed"])
+      expect(list).to have_been_requested
+
+      none = stub_request(:patch, path).with(body: { email_notifications: [] }.to_json)
+                                       .to_return(status: 200, body: profile.to_json,
+                                                  headers: { "Content-Type" => "application/json" })
+      client.accounts.update(account_id, email_notifications: [])
+      expect(none).to have_been_requested
+
+      reset = stub_request(:patch, path).with(body: { email_notifications: nil }.to_json)
+                                        .to_return(status: 200, body: profile.to_json,
+                                                   headers: { "Content-Type" => "application/json" })
+      client.accounts.update(account_id, email_notifications: :default)
+      expect(reset).to have_been_requested
+    end
+
+    it "refuses email_notifications that is neither an Array nor :default" do
+      expect { client.accounts.update(account_id, email_notifications: "payments.disputed") }
+        .to raise_error(ArgumentError, /email_notifications must be an Array/)
+      expect(a_request(:patch, path)).not_to have_been_made
     end
 
     it "refuses a window that is neither seconds nor :default, without sending anything" do
