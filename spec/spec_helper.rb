@@ -117,6 +117,9 @@ WALLET_WITH_TOKENS = WALLET.merge(
   ]
 ).freeze
 
+# Wallet::PaymentMethod — the public GET /payment_methods view: no id, no deactivated_by.
+PAYMENT_METHOD_WALLET = WALLET_WITH_TOKENS.except(:id, :deactivated_by).freeze
+
 # Balance::Restricted
 WALLET_BALANCES = {
   wallet_id: WALLET_ID,

@@ -341,13 +341,24 @@ module Rail0
       # Two-phase EIP-3009 refund.
       # Phase 1: pass only +amount+ → returns a signing payload for the payee to sign.
       # Phase 2: pass +amount+ and +signature+ → returns the unsigned refund tx.
+      # +reason+ and +note+ are optional, off-chain and not signed; the gateway validates
+      # them on both phases but STORES them on phase 2 (the call with +signature+), so send
+      # them there. The refund transaction reads them back as +refund_reason+,
+      # +refund_reason_description+ and +refund_note+.
       # @param id [String] Payment UUID or rail0_id.
       # @param amount [String] Amount to refund, as a human decimal (e.g. "20.00").
       # @param signature [String, nil] Payee's EIP-3009 signature (0x…), phase 2 only.
+      # @param reason [String, Symbol, nil] A refund-reason code: requested_by_customer,
+      #   order_cancelled, returned, out_of_stock, duplicate, fraudulent, other (anything
+      #   else is 422 unknown_refund_reason).
+      # @param note [String, nil] A short note to the payer, at most 255 characters
+      #   (422 invalid_refund_note beyond).
       # @return [Hash]
-      def refund_prepare(id, amount:, signature: nil, idempotency_key: nil)
+      def refund_prepare(id, amount:, signature: nil, reason: nil, note: nil, idempotency_key: nil)
         body = { amount: amount }
         body[:signature] = signature unless signature.nil?
+        body[:reason]    = reason.to_s unless reason.nil?
+        body[:note]      = note unless note.nil?
         prepare(id, "refund", body, idempotency_key: idempotency_key)
       end
 

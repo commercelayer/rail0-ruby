@@ -389,7 +389,14 @@ Buyer-facing discovery of a merchant's accepted wallets/tokens — no JWT. Provi
 ```ruby
 client.payment_methods.list(account_id: "018e…")   # all the merchant's wallets
 client.payment_methods.list(address: "0xMerchant…") # just that wallet
+# => [{ address: "0xMerchant…", label: "Main", active: true,
+#       tokens: [{ token: { chain_id: …, symbol: "USDC", address: "0x…", decimals: 6 }, active: true, default: true }] }]
 ```
+
+Each entry is the buyer's view (`PaymentMethodWallet`): `address`, `label`, `active`,
+`tokens` — **no wallet `id`** and no `deactivated_by`. A payment names its payee by address,
+so pay the wallet's `address` as `payee` on the holding's token `chain_id` and `address`.
+A merchant reading its own wallets (with ids) uses `client.wallets.list`.
 
 ## Wallets (account-scoped, JWT)
 
@@ -573,6 +580,18 @@ p2  = client.payments.refund_prepare(rail0_id, amount: "20.00", signature: sig.t
 raw = Rail0::Signing.sign_transaction(p2[:unsigned_transaction], MERCHANT_PRIVATE_KEY,
                                       payment: payment, operation: "refund", amount: "20.00")
 client.payments.refund(rail0_id, { signed_transaction: raw })
+```
+
+Phase 2 also takes an optional `reason:` — `requested_by_customer`, `order_cancelled`,
+`returned`, `out_of_stock`, `duplicate`, `fraudulent`, `other` (anything else is 422
+`unknown_refund_reason`) — and `note:` (a short message to the payer, at most 255
+characters; 422 `invalid_refund_note` beyond). Both are off-chain, not signed, and visible to
+both parties; the refund transaction reads them back as `refund_reason`,
+`refund_reason_description` and `refund_note`:
+
+```ruby
+client.payments.refund_prepare(rail0_id, amount: "20.00", signature: sig.to_hex,
+                                         reason: :returned, note: "Item came back")
 ```
 
 ### Disputes (payer-driven)
@@ -763,7 +782,10 @@ A runnable end-to-end flow (register → proof → confirm → payout → poll) 
   reads `no_minimum: true` with `min_amount` nil (`no_minimum: false` with a nil `min_amount`
   is a destination registered before the minimum was asked: never stated). A blank figure,
   or a figure beside `no_minimum: true`, raises `ArgumentError` (the gateway's
-  `minimum_required` / `minimum_conflict`). Changing either needs the same confirmation, and
+  `minimum_required` / `minimum_conflict`). A minimum is capped at **100 units of the
+  destination's token** (e.g. `"100000000"` for 6-decimal USDC): the proof transfer is at
+  least the minimum, so a higher one is refused on register and update with 422
+  `minimum_too_high`. Changing either needs the same confirmation, and
   raising the minimum above the latest proof takes the verification away (prove it again):
 
   ```ruby
@@ -815,6 +837,29 @@ A runnable end-to-end flow (register → proof → confirm → payout → poll) 
   client.payout_destinations.update(dest[:id], active: false)  # disable (true re-enables)
   client.payout_destinations.delete(dest[:id])                 # soft delete, own wallet only
   ```
+
+## Events (JWT)
+
+The account's event feed — `GET /events`, own account only: the webhook topics as a list to
+**poll**, whether or not a webhook subscribes to them. Each item is the body a webhook
+delivery of that event POSTs (`id`, `emitted_at`, `topic`, and `payment` + `transaction`,
+`payout` or `payout_destination`), with the same `id` — dedupe on it when you use both.
+Pages are **oldest first**.
+
+```ruby
+after = last_handled_id   # nil the first time (or pass since: "2026-12-21T00:00:00Z")
+loop do
+  page = client.events.list(after: after, topic: %w[payments.captured payouts.failed])
+  page[:data].each { |event| handle(event) }
+  after = page[:data].last&.dig(:id) || after
+  break unless page[:meta][:next_cursor]
+end
+```
+
+`meta[:next_cursor]` is set when more events are waiting (ask again at once); without it you
+have caught up — ask again later with the last id. Events are kept 30 days and appear about
+two seconds after they happen; the subject is read when the page is served (nil if it no
+longer exists).
 
 ## Webhooks (JWT)
 
@@ -934,6 +979,7 @@ ok = verify.call(request.headers["X-Rail0-Signature"]) ||
 # another account's id does, so the pair says nothing about existence.
 client.accounts.get(account_id)
 # => { id: "019f…", name: "Test Merchant", email: "merchant@rail0.test", priority_tip: true,
+#      email_notifications: ["payments.disputed", "payments.authorization_expiring", …],
 #      created_at: "2026-08-01T00:00:00Z", updated_at: "2026-08-20T00:00:00Z" }
 
 # Update the same profile — only the fields passed are sent.
@@ -942,11 +988,13 @@ client.accounts.update(account_id, name: "Merchant Ltd", email: "ops@merchant.ex
 client.accounts.update(account_id, priority_tip: false)   # minimum tip on the account's own transactions
 # Payment windows of NEW payments: seconds, or :default (sent as null) for the gateway default.
 client.accounts.update(account_id, authorization_ttl: 2 * 86_400, refund_ttl: :default)
+# Emailed events: a list of topics ([] = no mail), or :default (sent as null).
+client.accounts.update(account_id, email_notifications: %w[payments.disputed payouts.failed])
 ```
 
 `email` is in the response because the holder is this endpoint's only possible caller.
 
-`update` needs at least one of `name`/`email`/`priority_tip`/a payment window (it raises `ArgumentError`
+`update` needs at least one of `name`/`email`/`priority_tip`/a payment window/`email_notifications` (it raises `ArgumentError`
 before sending an empty PATCH, which the gateway would answer with 400). Name and email are
 unique across accounts, so a value another account holds answers **409**. It is a write on
 the account, so a deactivated wallet (403 `wallet_deactivated`) or account (403
@@ -965,6 +1013,13 @@ profile's `payment_windows` says which, and the bounds; outside them, or with th
 window less than `min_refund_window` (one day) past the authorization, the gateway answers
 **422** `invalid_payment_windows`. A payment's deadlines are signed into it, so a change moves
 only the payments created afterwards.
+
+**Email notifications** — `email_notifications` lists the events emailed to the account's
+contact address, as webhook topics. Only exceptions are emailed:
+`email_notification_options[:available]` lists what can be chosen (disputes, expiring and
+expired authorizations, failed payments and payouts, confirmed payouts, verified
+destinations), `[:default]` the set an account is on until it chooses, and `[:custom]`
+whether it chose. A topic outside `available` is **422** `invalid_email_notifications`.
 
 The account's wallets are a collection under the same path (`client.wallets`), and
 buyer-facing discovery is `client.payment_methods`.
@@ -1270,6 +1325,7 @@ lib/rail0/
     disputes.rb        account-level dispute listing (JWT)
     accounts.rb        the caller's own account profile, read and update (JWT)
     webhooks.rb        webhook subscription management (JWT)
+    events.rb          the account's event feed, polled (JWT)
     analytics.rb       account-scoped payment analytics (JWT)
     payout_destinations.rb payout destinations: register, confirm, update, delete, reserves (JWT)
     payouts.rb         merchant payouts: prepare, sign, submit (JWT)
