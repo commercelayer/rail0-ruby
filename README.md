@@ -1302,6 +1302,12 @@ gateway rejects it in middleware before the request reaches the application: not
 so nothing can run twice. That is not true of a 502 or a timeout on a capture, where the
 broadcast may already be in flight.
 
+**A success whose body is lost is an error.** When the connection is cut after the gateway
+has answered, or a success arrives empty (a `204` aside), the call raises `EOFError`; it used
+to return `nil`. A stalled body raises `Net::ReadTimeout`. For all of these only a read is
+retried: on a write the gateway may already have acted, so read the payment or payout before
+sending it again.
+
 ## Project structure
 
 ```text
