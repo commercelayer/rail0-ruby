@@ -28,6 +28,9 @@ module Rail0
       #
       # @param account_id [String, nil] Merchant account UUID.
       # @param address [String, nil] A single merchant wallet address (0x).
+      # The buyer's view (PaymentMethodWallet): +address+, +label+, +active+, +tokens+ —
+      # no wallet +id+ and no +deactivated_by+. A payment names its payee by address, so
+      # pay the wallet's +address+ on the holding's token +chain_id+ / +address+.
       # @return [Array<Hash>] wallets, each with nested active tokens.
       def list(account_id: nil, address: nil)
         http.get("/payment_methods#{build_query(account_id: account_id, address: address)}")

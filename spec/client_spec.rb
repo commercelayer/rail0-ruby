@@ -102,14 +102,16 @@ RSpec.describe Rail0::Client do
 
   describe "payment_methods.list" do
     it "lists a merchant's wallets by account_id" do
-      stub_get("/payment_methods?account_id=#{ACCOUNT_ID}", [WALLET_WITH_TOKENS])
+      stub_get("/payment_methods?account_id=#{ACCOUNT_ID}", [PAYMENT_METHOD_WALLET])
       result = client.payment_methods.list(account_id: ACCOUNT_ID)
       expect(result).to be_an(Array)
+      expect(result.first[:address]).to eq(PAYEE)
+      expect(result.first).not_to have_key(:id)
       expect(result.first[:tokens].first[:token][:symbol]).to eq("USDC")
     end
 
     it "lists a single wallet by address" do
-      stub = stub_get("/payment_methods?address=#{PAYEE}", [WALLET_WITH_TOKENS])
+      stub = stub_get("/payment_methods?address=#{PAYEE}", [PAYMENT_METHOD_WALLET])
       client.payment_methods.list(address: PAYEE)
       expect(stub).to have_been_requested
     end
@@ -288,6 +290,26 @@ RSpec.describe Rail0::Client do
       # Swallowing it would tell a caller its session is gone when it is not.
       stub_post("/auth/logout", { revoked: false })
       expect(client.auth.logout[:revoked]).to be(false)
+    end
+  end
+
+  describe "auth.revoke" do
+    it "POSTs the token in the body to /auth/revoke and returns nil" do
+      stub = stub_request(:post, "#{BASE_URL}/auth/revoke")
+             .with(body: { token: "other.jwt.token" }.to_json)
+             .to_return(status: 200, body: "{}", headers: json_headers)
+      expect(client.auth.revoke(token: "other.jwt.token")).to be_nil
+      expect(stub).to have_been_requested
+    end
+
+    it "raises on 503 token_store_unavailable, since the token is still valid" do
+      stub_post("/auth/revoke",
+                { code: "token_store_unavailable", title: "Service unavailable", detail: "retry" },
+                status: 503)
+      expect { client.auth.revoke(token: "t") }.to raise_error(Rail0::ApiError) do |err|
+        expect(err.status).to eq(503)
+        expect(err.error).to eq("token_store_unavailable")
+      end
     end
   end
 
@@ -779,6 +801,15 @@ RSpec.describe Rail0::Client do
              .with(body: { amount: "50000000", signature: "0x#{'cd' * 65}" })
              .to_return(status: 201, body: PREPARE_RESPONSE.to_json, headers: json_headers)
       client.payments.refund_prepare(PAYMENT_ID, amount: "50000000", signature: "0x#{'cd' * 65}")
+      expect(stub).to have_been_requested
+    end
+
+    it "refund_prepare phase-2 sends the optional reason and note" do
+      stub = stub_request(:post, "#{BASE_URL}/payments/#{PAYMENT_ID}/refund/prepare")
+             .with(body: { amount: "50000000", signature: "0x#{'cd' * 65}", reason: "returned", note: "Item came back" })
+             .to_return(status: 201, body: PREPARE_RESPONSE.to_json, headers: json_headers)
+      client.payments.refund_prepare(PAYMENT_ID, amount: "50000000", signature: "0x#{'cd' * 65}",
+                                                 reason: :returned, note: "Item came back")
       expect(stub).to have_been_requested
     end
 

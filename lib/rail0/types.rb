@@ -232,13 +232,13 @@ module Rail0
       keyword_init: true
     )
 
-    # Public-safe wallet view (the reduced set a buyer needs to discover a merchant's payment methods).
+    # A merchant's wallet, as the account's own wallet routes return it.
     Wallet = Struct.new(
       :id,              # String
       :address,         # String
       :label,           # String | nil
       :active,          # Boolean
-      :deactivated_by,  # String | nil — Who switched the wallet off: `owner` (a session signed in with this wallet) or `operator` (an admin session). Null while active, and on a switch-off that predates the record — treated as `operator`. A wallet an operator switched off can be switched back on only by an operator (403 `wallet_deactivated_by_operator`). Always null on GET /payment_methods, which serves active wallets only.
+      :deactivated_by,  # String | nil — Who switched the wallet off: `owner` (a session signed in with this wallet) or `operator` (an admin session). Null while active, and on a switch-off that predates the record — treated as `operator`. A wallet an operator switched off can be switched back on only by an operator (403 `wallet_deactivated_by_operator`).
       keyword_init: true
     )
 
@@ -259,8 +259,19 @@ module Rail0
       :address,         # String
       :label,           # String | nil
       :active,          # Boolean
-      :deactivated_by,  # String | nil — Who switched the wallet off: `owner` (a session signed in with this wallet) or `operator` (an admin session). Null while active, and on a switch-off that predates the record — treated as `operator`. A wallet an operator switched off can be switched back on only by an operator (403 `wallet_deactivated_by_operator`). Always null on GET /payment_methods, which serves active wallets only.
+      :deactivated_by,  # String | nil — Who switched the wallet off: `owner` (a session signed in with this wallet) or `operator` (an admin session). Null while active, and on a switch-off that predates the record — treated as `operator`. A wallet an operator switched off can be switched back on only by an operator (403 `wallet_deactivated_by_operator`).
       :tokens,          # Array
+      keyword_init: true
+    )
+
+    # A merchant wallet as a buyer sees it on the public GET /payment_methods: what a payer needs to pay
+    # into it. No internal id (a payment names its payee by address) and no switch-off details (only
+    # active wallets are listed).
+    PaymentMethodWallet = Struct.new(
+      :address,  # String
+      :label,    # String | nil
+      :active,   # Boolean
+      :tokens,   # Array
       keyword_init: true
     )
 
@@ -330,29 +341,32 @@ module Rail0
     )
 
     Transaction = Struct.new(
-      :id,                    # String
-      :payment_id,            # String
-      :operation,             # String — Which on-chain call this row attempts. A SUPERSET of the `{operation}` path enum: `dispute` and `close_dispute` have their own hand-written routes rather than living under the generic namespace, but they mint transaction rows like any other operation, so a generated client must be able to represent them.
-      :status,                # String
-      :redrivable,            # Boolean — True when this transaction's broadcast can be re-enqueued: it is `pending` and the gateway holds its signed transaction, i.e. a send that was prepared and signed but never reached the chain. The same predicate `POST /payments/{id}/transactions/{transaction_id}/redrive` guards on, so a client can offer the action exactly when it will succeed instead of on a 422. False on a `pending` row that holds no signed transaction - there the next step is submitting the signature, not a redrive.
-      :error_code,            # String | nil — Decoded failure code, null unless `status` is "failed". Same catalogue as an error body's `code`: a RAIL0 custom error (`not_payee`), a token-level revert (`insufficient_token_balance`, `invalid_token_signature`, `authorization_already_used`), a Solidity panic, or a rejection that stopped the broadcast before the chain saw it (`insufficient_gas_funds`, `nonce_too_low`).
-      :error_title,           # String — Short label for `error_code`; null unless failed.
-      :error_detail,          # String — Sentence explaining the failure; null unless failed. Carries the chain's own words when the revert was not one the gateway recognises.
-      :unsigned_transaction,  # String | nil
-      :transaction_hash,      # String | nil
-      :sender,                # String | nil — The address that SIGNED the submitted transaction, recovered from the signature by the gateway at submit — a fact, not a client claim. Null where the gateway held no signature to recover from (a report-by-hash submit, where the wallet broadcast it itself) or where nothing has been submitted yet. This is what makes `release` gas attributable: that operation is payer-OR-payee, so whose cost it is depends on who signed.
-      :amount,                # String | nil — Amount in token BASE units. On capture and refund it is the amount the caller asked for. On void and release it is PROVISIONAL — those operations carry no amount and move the whole uncaptured escrow, so this is the capturable residual as of prepare, re-sealed with the exact on-chain amount when the indexer confirms.
-      :block_number,          # Integer | nil
-      :gas_used,              # String | nil — Gas units used, mirrored from the indexer on confirm.
-      :gas_limit,             # String | nil — Gas limit, mirrored from the indexer on confirm.
-      :effective_gas_price,   # String | nil — Effective gas price in wei, mirrored from the indexer on confirm.
-      :base_fee_per_gas,      # String | nil — Block base fee per gas in wei, mirrored from the indexer on confirm.
-      :gas_cost,              # String | nil — Total gas cost in wei (gas_used * effective_gas_price); derived, null until confirmed.
-      :pending_at,            # String | nil
-      :submitted_at,          # String | nil
-      :confirmed_at,          # String | nil
-      :created_at,            # String
-      :updated_at,            # String
+      :id,                         # String
+      :payment_id,                 # String
+      :operation,                  # String — Which on-chain call this row attempts. A SUPERSET of the `{operation}` path enum: `dispute` and `close_dispute` have their own hand-written routes rather than living under the generic namespace, but they mint transaction rows like any other operation, so a generated client must be able to represent them.
+      :status,                     # String
+      :redrivable,                 # Boolean — True when this transaction's broadcast can be re-enqueued: it is `pending` and the gateway holds its signed transaction, i.e. a send that was prepared and signed but never reached the chain. The same predicate `POST /payments/{id}/transactions/{transaction_id}/redrive` guards on, so a client can offer the action exactly when it will succeed instead of on a 422. False on a `pending` row that holds no signed transaction - there the next step is submitting the signature, not a redrive.
+      :error_code,                 # String | nil — Decoded failure code, null unless `status` is "failed". Same catalogue as an error body's `code`: a RAIL0 custom error (`not_payee`), a token-level revert (`insufficient_token_balance`, `invalid_token_signature`, `authorization_already_used`), a Solidity panic, or a rejection that stopped the broadcast before the chain saw it (`insufficient_gas_funds`, `nonce_too_low`, `nonce_conflict`: another transaction of the wallet holds the nonce, so prepare the operation again).
+      :error_title,                # String — Short label for `error_code`; null unless failed.
+      :error_detail,               # String — Sentence explaining the failure; null unless failed. Carries the chain's own words when the revert was not one the gateway recognises.
+      :unsigned_transaction,       # String | nil
+      :transaction_hash,           # String | nil
+      :sender,                     # String | nil — The address that SIGNED the submitted transaction, recovered from the signature by the gateway at submit — a fact, not a client claim. Null where the gateway held no signature to recover from (a report-by-hash submit, where the wallet broadcast it itself) or where nothing has been submitted yet. This is what makes `release` gas attributable: that operation is payer-OR-payee, so whose cost it is depends on who signed.
+      :refund_reason,              # Refund only: why the payee made the refund, a RefundReason code. Off-chain (the contract's refund carries no reason) and visible to both parties. Null on every other operation and on a refund that gave none.
+      :refund_reason_description,  # String | nil — The English description of refund_reason (e.g. `Goods returned`). Null when there is none.
+      :refund_note,                # String | nil — Refund only: the payee's short note to the payer. Visible to both parties; a merchant's internal remarks belong in the payment's merchant_note. Null when none was given.
+      :amount,                     # String | nil — Amount in token BASE units. On capture and refund it is the amount the caller asked for. On void and release it is PROVISIONAL — those operations carry no amount and move the whole uncaptured escrow, so this is the capturable residual as of prepare, re-sealed with the exact on-chain amount when the indexer confirms.
+      :block_number,               # Integer | nil
+      :gas_used,                   # String | nil — Gas units used, mirrored from the indexer on confirm.
+      :gas_limit,                  # String | nil — Gas limit, mirrored from the indexer on confirm.
+      :effective_gas_price,        # String | nil — Effective gas price in wei, mirrored from the indexer on confirm.
+      :base_fee_per_gas,           # String | nil — Block base fee per gas in wei, mirrored from the indexer on confirm.
+      :gas_cost,                   # String | nil — Total gas cost in wei (gas_used * effective_gas_price); derived, null until confirmed.
+      :pending_at,                 # String | nil
+      :submitted_at,               # String | nil
+      :confirmed_at,               # String | nil
+      :created_at,                 # String
+      :updated_at,                 # String
       keyword_init: true
     )
 
@@ -373,21 +387,39 @@ module Rail0
       keyword_init: true
     )
 
+    # One event of the account, as GET /events lists it and as a webhook delivery POSTs it: the envelope
+    # (`id`, `emitted_at`, `topic`) and the subject under its own key. A payment event carries `payment`
+    # and `transaction` (null for the events that involve none); a payout event carries `payout`;
+    # `payout_destinations.verified` carries `payout_destination`. The keys of the other kinds are
+    # absent. In GET /events a subject that no longer exists is null.
+    Event = Struct.new(
+      :id,                  # String — The event's id: the same in GET /events and in every webhook delivery of the event (retries and redeliveries included). Ordered by time; the cursor of GET /events.
+      :emitted_at,          # String — When the event was recorded.
+      :topic,               # WebhookTopic
+      :payment,             # Hash | nil — Payment events: the payment as it is when read — `id`, `rail0_id`, `status`, `mode`, `amount`, `payer`, `payee`, `token`, `chain_id`, `capturable_amount`, `authorization_expiry`, `last_error_code`, `last_error_message`, `metadata`, `reference`, `reference_origin` (see WebhookTopic).
+      :transaction,         # Hash | nil — Payment events: the transaction that caused the event — `id`, `operation`, `transaction_hash`, `amount`, `status` — or null when none did.
+      :payout,              # Payout events: the payout, as GET /payouts/{id} returns it.
+      :payout_destination,  # `payout_destinations.verified`: the destination, as GET /payout_destinations/{id} returns it.
+      keyword_init: true
+    )
+
     # The account's own profile as the holder reads it (GET) and as a PATCH returns it — id, name,
-    # email, priority_tip, payment windows, timestamps. Deliberately no admin/role field: the operator
-    # grant lives in a separate table, so a standard account's profile carries no trace of that axis. An
-    # ADMIN reading any account gets the whole record plus `admin` instead, which is a different shape
-    # and not this one.
+    # email, priority_tip, payment windows, email notifications, timestamps. Deliberately no admin/role
+    # field: the operator grant lives in a separate table, so a standard account's profile carries no
+    # trace of that axis. An ADMIN reading any account gets the whole record plus `admin` instead, which
+    # is a different shape and not this one.
     Account = Struct.new(
-      :id,                 # String
-      :name,               # String
-      :email,              # String | nil
-      :priority_tip,       # Boolean — Whether the merchant's own transactions tip the network's suggested priority fee (true, the default) or the chain's minimum tip (false: 0 on most chains, 25 gwei on Polygon PoS/Amoy). The buyer's dispute/close_dispute never read it.
-      :authorization_ttl,  # Integer — Seconds an authorization of the account's new payments stays capturable after the payment is created: the account's own value, or the gateway default (AUTHORIZATION_TTL).
-      :refund_ttl,         # Integer — Seconds the account's new payments stay refundable, and open to a dispute, after they are created: the account's own value, or the gateway default (REFUND_TTL).
-      :payment_windows,    # PaymentWindows
-      :created_at,         # String
-      :updated_at,         # String
+      :id,                          # String
+      :name,                        # String
+      :email,                       # String | nil
+      :priority_tip,                # Boolean — Whether the merchant's own transactions tip the network's suggested priority fee (true, the default) or the chain's minimum tip (false: 0 on most chains, 25 gwei on Polygon PoS/Amoy). The buyer's dispute/close_dispute never read it.
+      :authorization_ttl,           # Integer — Seconds an authorization of the account's new payments stays capturable after the payment is created: the account's own value, or the gateway default (AUTHORIZATION_TTL).
+      :refund_ttl,                  # Integer — Seconds the account's new payments stay refundable, and open to a dispute, after they are created: the account's own value, or the gateway default (REFUND_TTL).
+      :payment_windows,             # PaymentWindows
+      :email_notifications,         # Array — The events the account is emailed about at its contact address, as webhook topics: the account's own choice, or the default set when it never chose (see email_notification_options). An empty array means no mail.
+      :email_notification_options,  # EmailNotificationOptions
+      :created_at,                  # String
+      :updated_at,                  # String
       keyword_init: true
     )
 
@@ -401,21 +433,34 @@ module Rail0
       keyword_init: true
     )
 
+    # How the account's email notifications are set and what can be chosen: whether the set is the
+    # account's own (custom) or the default, the default set, and every topic that can be emailed. A
+    # subset of the webhook topics: the events of every payment's normal flow (created, signed,
+    # authorized, charged, captured, voided, released, refunded) are not emailed.
+    EmailNotificationOptions = Struct.new(
+      :custom,     # Boolean
+      :default,    # Array
+      :available,  # Array
+      keyword_init: true
+    )
+
     # The whole account record, as an operator reads it (Full entity: GET /accounts, and GET/PATCH
     # /accounts/{account_id} for an admin session): every column plus `admin` and the derived `status`.
     AccountFull = Struct.new(
-      :id,                 # String
-      :name,               # String
-      :email,              # String — Stored lowercase.
-      :active,             # Boolean — The operator's switch. false = deactivated.
-      :priority_tip,       # Boolean — The merchant's fee setting (see Account.priority_tip).
-      :authorization_ttl,  # Integer — Seconds an authorization of the account's new payments stays capturable after the payment is created: the account's own value, or the gateway default (AUTHORIZATION_TTL).
-      :refund_ttl,         # Integer — Seconds the account's new payments stay refundable, and open to a dispute, after they are created: the account's own value, or the gateway default (REFUND_TTL).
-      :payment_windows,    # PaymentWindows
-      :created_at,         # String
-      :updated_at,         # String
-      :admin,              # Boolean — Whether the account holds the operator grant (a row in administrators).
-      :status,             # String — One-word reading of active: active, or deactivated (switched off by an operator).
+      :id,                          # String
+      :name,                        # String
+      :email,                       # String — Stored lowercase.
+      :active,                      # Boolean — The operator's switch. false = deactivated.
+      :priority_tip,                # Boolean — The merchant's fee setting (see Account.priority_tip).
+      :authorization_ttl,           # Integer — Seconds an authorization of the account's new payments stays capturable after the payment is created: the account's own value, or the gateway default (AUTHORIZATION_TTL).
+      :refund_ttl,                  # Integer — Seconds the account's new payments stay refundable, and open to a dispute, after they are created: the account's own value, or the gateway default (REFUND_TTL).
+      :payment_windows,             # PaymentWindows
+      :email_notifications,         # Array — The events the account is emailed about at its contact address, as webhook topics: the account's own choice, or the default set when it never chose (see email_notification_options). An empty array means no mail.
+      :email_notification_options,  # EmailNotificationOptions
+      :created_at,                  # String
+      :updated_at,                  # String
+      :admin,                       # Boolean — Whether the account holds the operator grant (a row in administrators).
+      :status,                      # String — One-word reading of active: active, or deactivated (switched off by an operator).
       keyword_init: true
     )
 
@@ -516,18 +561,21 @@ module Rail0
     # One reported configuration value.
     ConfigSetting = Struct.new(
       :value,        # The effective value (number, boolean, string, list or map).
-      :env,          # String — The environment variable that sets it; null for a constant.
-      :overridden,   # Boolean — Whether that variable is set in this process.
+      :env,          # String — The environment variable that sets it (source default or override); null for a constant.
+      :overridden,   # Boolean — source override: true (the variable is set in this process). source default and constant: false.
+      :source,       # String — Where the value comes from, the same vocabulary as the indexer's /config: constant (fixed in the code), default (read from a variable that is not set, so the code's default) or override (read from a variable that is set). Older gateways omit the field.
       :description,  # String — Plain-text explanation of the entry: what it controls, which part of the gateway reads it and the effect of raising or lowering it, and its unit (from config/config_descriptions.yml). Every entry has one; older gateways omit the field.
       keyword_init: true
     )
 
     # GET /admin/config: the effective configuration, grouped. Every leaf is a ConfigSetting.
     ConfigReport = Struct.new(
+      :build,         # Hash — version (the gateway release, semantic versioning, from VERSION) and commit (the commit the image was built from; `unknown` without the RAIL0_BUILD_COMMIT build argument). Both constants of the running image.
       :payments,      # Hash
       :recovery,      # Hash
       :retention,     # Hash
       :webhooks,      # Hash
+      :payouts,       # Hash — enabled (RAIL0_FEATURE_PAYOUTS), proof_amount and payouts_per_wallet_per_hour.
       :settlement,    # Hash
       :rate_limit,    # Hash
       :siwe,          # Hash — domains (SIWE_DOMAIN), accepted_chain_ids (1 plus the ids of the catalog's chains, active or not: the chainId values a login may carry) and nonce_ttl.
@@ -568,6 +616,7 @@ module Rail0
     EventCallback = Struct.new(
       :id,                     # String
       :webhook_id,             # String
+      :event_id,               # String | nil — The event this attempt delivered: the id inside the payload, and the id GET /events serves for it. Null on deliveries recorded before it was stored.
       :payment_id,             # String | nil — The payment a payments.* delivery is about. Exactly one of payment_id, payout_id and payout_destination_id is set.
       :payout_id,              # String | nil — The payout a payouts.* delivery is about.
       :payout_destination_id,  # String | nil — The destination a payout_destinations.verified delivery is about.

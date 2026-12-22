@@ -11,6 +11,7 @@ require_relative "resources/wallets"
 require_relative "resources/payments"
 require_relative "resources/disputes"
 require_relative "resources/webhooks"
+require_relative "resources/events"
 require_relative "resources/analytics"
 require_relative "resources/payout_destinations"
 require_relative "resources/payouts"
@@ -48,6 +49,8 @@ module Rail0
     #   @return [Resources::Disputes] Account-level dispute list (JWT).
     # @!attribute [r] webhooks
     #   @return [Resources::Webhooks] Webhook subscription management (JWT).
+    # @!attribute [r] events
+    #   @return [Resources::Events] The account's event feed, polled (JWT).
     # @!attribute [r] analytics
     #   @return [Resources::Analytics] Account-scoped payment analytics (JWT).
     # @!attribute [r] payout_destinations
@@ -55,7 +58,7 @@ module Rail0
     # @!attribute [r] payouts
     #   @return [Resources::Payouts] Merchant payouts: prepare, sign, submit (JWT).
     attr_reader :auth, :chains, :tokens, :health, :payment_methods,
-                :accounts, :wallets, :payments, :disputes, :webhooks, :analytics,
+                :accounts, :wallets, :payments, :disputes, :webhooks, :events, :analytics,
                 :payout_destinations, :payouts
 
     # @param base_url [String] Base URL of the RAIL0 API, e.g. "https://api.rail0.xyz".
@@ -89,6 +92,7 @@ module Rail0
       @payments        = Resources::Payments.new(http)
       @disputes        = Resources::Disputes.new(http)
       @webhooks        = Resources::Webhooks.new(http)
+      @events          = Resources::Events.new(http)
       @analytics       = Resources::Analytics.new(http)
       @payout_destinations = Resources::PayoutDestinations.new(http)
       @payouts             = Resources::Payouts.new(http)
