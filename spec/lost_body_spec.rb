@@ -84,6 +84,12 @@ RSpec.describe "A response body that never arrives" do
       expect(hits.size).to eq(1)
     end
 
+    it "never repeats a write that got no answer at all" do
+      answer("", stall: true)
+      expect { submit }.to raise_error(Net::ReadTimeout)
+      expect(hits.size).to eq(1)
+    end
+
     it "repeats a read" do
       answer("#{HEAD_OF_A_SUCCESS}Content-Length: 50\r\n\r\n")
       expect { client.payments.list }.to raise_error(EOFError)

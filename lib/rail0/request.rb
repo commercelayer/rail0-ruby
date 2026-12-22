@@ -19,12 +19,9 @@ module Rail0
 
     ERRORS = [
       SocketError, Errno::ECONNREFUSED, Errno::ETIMEDOUT,
-      Net::OpenTimeout, Net::ReadTimeout, OpenSSL::SSL::SSLError
+      Net::OpenTimeout, Net::ReadTimeout, Net::WriteTimeout, OpenSSL::SSL::SSLError,
+      EOFError, Errno::ECONNRESET, Errno::EPIPE
     ].freeze
-
-    # The connection closed on us. The gateway may have ACTED on the request, so unlike
-    # ERRORS these are asked again only for a read.
-    DROPPED = [EOFError, Errno::ECONNRESET].freeze
 
     TYPES = { get: Net::HTTP::Get, post: Net::HTTP::Post,
               put: Net::HTTP::Put, patch: Net::HTTP::Patch,
@@ -47,7 +44,7 @@ module Rail0
 
     def call
       url = "#{base_url}#{path}"
-      response, duration_ms, attempt = with_retries(url) { |answered| perform(url, answered) }
+      response, duration_ms, attempt = with_retries(url) { perform(url) }
 
       unless response.is_a?(Net::HTTPSuccess)
         error_body = parse_error_body(response)
@@ -87,12 +84,13 @@ module Rail0
     def with_retries(url)
       attempt = 1
       loop do
-        start    = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-        answered = {} # filled by the block with the status, once the headers are in
+        start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
         begin
-          response = yield(answered)
-        rescue *ERRORS, *DROPPED => e
-          will_retry = attempt <= max_retries && resendable?(e, answered)
+          response = yield
+        rescue *ERRORS => e
+          # Only a read is asked again: a write that got no answer, or lost it, may have been
+          # carried out all the same, and repeating it can do the work twice.
+          will_retry = method == :get && attempt <= max_retries
           logger.call(LogEntry.new(
                         method: method.to_s.upcase, url: url, duration_ms: elapsed_ms(start),
                         attempt: attempt, request_body: body, error: e, will_retry: will_retry
@@ -118,12 +116,6 @@ module Rail0
         attempt += 1
         sleep(delay)
       end
-    end
-
-    # A read can always be asked again. A write only when nothing shows that the gateway
-    # got it: once it has answered, or closed the connection, it may have done the work.
-    def resendable?(error, answered)
-      method == :get || (answered.empty? && DROPPED.none? { |type| error.is_a?(type) })
     end
 
     # Whether this response is a rate limit the client opted into retrying, and whether
@@ -213,7 +205,8 @@ module Rail0
       http
     end
 
-    def perform(url, answered)
+    def perform(url)
+      status = nil
       uri = URI.parse(url)
       req_class = TYPES.fetch(method, Net::HTTP::Post)
       req = req_class.new(uri.request_uri)
@@ -221,16 +214,16 @@ module Rail0
       req.body = body.to_json if body && %i[post put patch].include?(method)
 
       response = connection(uri).request(req) do |res|
-        answered[:status] = res.code
+        status = res.code
         # An error keeps its status even when its body is cut.
         res.ignore_eof = true if !res.is_a?(Net::HTTPSuccess) && res.respond_to?(:ignore_eof=)
         res.read_body
       end
       checked_body(response)
     rescue EOFError => e
-      raise e if answered.empty?
+      raise e if status.nil?
 
-      raise EOFError, "the response body was lost after HTTP #{answered[:status]}"
+      raise EOFError, "the response body was lost after HTTP #{status}"
     end
 
     # Only a 204 has nothing to say. Any other success carries JSON, so an empty one lost
