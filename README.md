@@ -1255,7 +1255,7 @@ Rail0::Client.new(
   base_url:    "https://api.rail0.xyz",
   headers:     { "Authorization" => "Bearer …" }, # for JWT-protected endpoints
   timeout:     30,                                # seconds (default 30)
-  max_retries: 0,                                 # network-error retries (default 0)
+  max_retries: 0,                                 # retries of reads on network errors (default 0)
   retry_delay: 0.2,                               # base delay, doubles each attempt
   retry_on_429: false,                            # retry a rate limit (default false)
   retry_after_cap: 60,                            # longest Retry-After to honour, seconds
@@ -1301,6 +1301,13 @@ error is. The 429 is safe to retry on **any** method, `POST` included, because t
 gateway rejects it in middleware before the request reaches the application: nothing ran,
 so nothing can run twice. That is not true of a 502 or a timeout on a capture, where the
 broadcast may already be in flight.
+
+**A success whose body is lost is an error.** When the connection is cut after the gateway
+has answered, or a success arrives empty (a `204` aside), the call raises `EOFError`; it used
+to return `nil`. A stalled body raises `Net::ReadTimeout`.
+
+**`max_retries` repeats reads only.** A write that got no answer, or lost it, may have been
+carried out: read the payment or payout before sending it again.
 
 ## Project structure
 

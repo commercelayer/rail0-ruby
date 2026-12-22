@@ -19,7 +19,8 @@ module Rail0
 
     ERRORS = [
       SocketError, Errno::ECONNREFUSED, Errno::ETIMEDOUT,
-      Net::OpenTimeout, Net::ReadTimeout, OpenSSL::SSL::SSLError
+      Net::OpenTimeout, Net::ReadTimeout, Net::WriteTimeout, OpenSSL::SSL::SSLError,
+      EOFError, Errno::ECONNRESET, Errno::EPIPE
     ].freeze
 
     TYPES = { get: Net::HTTP::Get, post: Net::HTTP::Post,
@@ -87,7 +88,9 @@ module Rail0
         begin
           response = yield
         rescue *ERRORS => e
-          will_retry = attempt <= max_retries
+          # Only a read is asked again: a write that got no answer, or lost it, may have been
+          # carried out all the same, and repeating it can do the work twice.
+          will_retry = method == :get && attempt <= max_retries
           logger.call(LogEntry.new(
                         method: method.to_s.upcase, url: url, duration_ms: elapsed_ms(start),
                         attempt: attempt, request_body: body, error: e, will_retry: will_retry
@@ -187,20 +190,49 @@ module Rail0
          .freeze
     end
 
-    def perform(url)
-      uri  = URI.parse(url)
+    def connection(uri)
       http = Net::HTTP.new(uri.host, uri.port)
       http.use_ssl       = uri.scheme == "https"
       http.open_timeout  = timeout
       http.read_timeout  = timeout
       http.write_timeout = timeout
+      # Net::HTTP repeats PUT and DELETE once by itself, unseen by max_retries and the logger.
+      http.max_retries = 0 unless method == :get
+      # Its default hands over a body shorter than its Content-Length as if it were whole:
+      # cut right after the headers it read as nil, so a submitted payout looked like a
+      # success with no answer. (Ruby 3.0 lacks the switch; checked_body covers it there.)
+      http.ignore_eof = false if http.respond_to?(:ignore_eof=)
+      http
+    end
 
+    def perform(url)
+      status = nil
+      uri = URI.parse(url)
       req_class = TYPES.fetch(method, Net::HTTP::Post)
       req = req_class.new(uri.request_uri)
       headers.merge(extra_headers).each { |k, v| req[k] = v }
       req.body = body.to_json if body && %i[post put patch].include?(method)
 
-      http.request(req)
+      response = connection(uri).request(req) do |res|
+        status = res.code
+        # An error keeps its status even when its body is cut.
+        res.ignore_eof = true if !res.is_a?(Net::HTTPSuccess) && res.respond_to?(:ignore_eof=)
+        res.read_body
+      end
+      checked_body(response)
+    rescue EOFError => e
+      raise e if status.nil?
+
+      raise EOFError, "the response body was lost after HTTP #{status}"
+    end
+
+    # Only a 204 has nothing to say. Any other success carries JSON, so an empty one lost
+    # its body on the way.
+    def checked_body(response)
+      return response if !response.is_a?(Net::HTTPSuccess) || response.is_a?(Net::HTTPNoContent)
+      raise EOFError if response.body.to_s.strip.empty?
+
+      response
     end
 
     def parse_error_body(response)
