@@ -90,9 +90,8 @@ module Rail0
     #
     # Every right-hand side is something the caller supplied or derived locally — never
     # the prepare response itself. FAIL-CLOSED on what cannot be compared: an unknown
-    # operation, a capture/refund without an +amount+, a payment with no
-    # +rail0_contract+ or with unknown +decimals+ refuses rather than skips. Only the paymentId comparison is skipped,
-    # when the payment carries no usable +rail0_id+.
+    # operation, a capture/refund without an +amount+, a payment with no +chain_id+,
+    # +rail0_id+ or +rail0_contract+, or with unknown +decimals+, refuses rather than skips.
     #
     # @param unsigned_transaction [String, Hash] the prepare response's field-set
     # @param payment [Hash] the payment record (from +payments.create+ / +payments.get+)
@@ -122,7 +121,8 @@ module Rail0
                "every RAIL0 operation is value-0")
       end
 
-      if pay[:chain_id] && !pay[:chain_id].to_i.zero? && fields["chain_id"].to_s != pay[:chain_id].to_s
+      refuse("cannot check the transaction's chain without the payment's chain_id") if pay[:chain_id].to_i.zero?
+      if fields["chain_id"].to_s != pay[:chain_id].to_s
         refuse("transaction targets chain #{fields['chain_id']} but this payment is on chain #{pay[:chain_id]}")
       end
 
@@ -327,10 +327,12 @@ module Rail0
     # the id always occupies bytes 4..36 of the calldata. A hostile gateway's most
     # profitable swap is +approve(spender, MAX)+ on the token contract, which this
     # rejects: approve's first argument is a left-padded address, so it cannot be a
-    # rail0_id. Skipped only when there is no usable rail0_id to compare against.
+    # rail0_id. A payment without a usable rail0_id is refused: nothing to compare with.
     def self.check_payment_id(data, rail0_id)
       want = strip_hex(rail0_id.to_s)
-      return if want.length != WORD_HEX
+      unless want.match?(/\A\h{64}\z/)
+        refuse("cannot check which payment the call acts on without the payment's rail0_id")
+      end
 
       raw = strip_hex(data)
       if raw.length < SELECTOR_HEX + WORD_HEX

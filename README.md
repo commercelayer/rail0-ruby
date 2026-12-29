@@ -62,16 +62,24 @@ require "rail0/signing"
 
 GATEWAY = "https://api.rail0.xyz"
 
-# 0. Sign in as the payer — POST /payments requires payer == caller.
-auth   = Rail0::Client.new(base_url: GATEWAY).auth.login(private_key: BUYER_PRIVATE_KEY, domain: "api.rail0.xyz")
-client = Rail0::Client.new(base_url: GATEWAY, headers: { "Authorization" => "Bearer #{auth[:token]}" })
+CHAIN   = 5042                                         # Arc; Arc Testnet is 5042002
+USDC    = "0x3600000000000000000000000000000000000000" # USDC on Arc
+
+# 0. Each party signs in with its own key: only the payer may create the payment, only the
+#    payee may authorize and capture it.
+def session_for(private_key)
+  auth = Rail0::Client.new(base_url: GATEWAY).auth.login(private_key: private_key, domain: "api.rail0.xyz")
+  Rail0::Client.new(base_url: GATEWAY, headers: { "Authorization" => "Bearer #{auth[:token]}" })
+end
+buyer    = session_for(BUYER_PRIVATE_KEY)
+merchant = session_for(MERCHANT_PRIVATE_KEY)
 
 # 1. Payer creates the payment — response embeds the EIP-3009 signing payload.
-payment = client.payments.create(
-  chain_id: 84532,
+payment = buyer.payments.create(
+  chain_id: CHAIN,
   mode:     "authorize",
   amount:   "50.00",          # human decimals, NOT base units
-  token:    "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+  token:    USDC,
   payer:    "0xBuyer…",
   payee:    "0xMerchant…"
 )
@@ -81,29 +89,29 @@ rail0_id = payment[:rail0_id]
 #    payment: and amount: are what the authorization is CHECKED against before the key
 #    signs it (see "What sign_signing_payload verifies"). Pass YOUR chain, token and amount,
 #    not the ones the response repeats.
-terms = payment.merge(chain_id: 84532, token: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913")
+terms = payment.merge(chain_id: CHAIN, token: USDC)
 sig   = Rail0::Signing.sign_signing_payload(payment[:signing_payload], BUYER_PRIVATE_KEY,
                                             payment: terms, amount: "50.00")
-client.payments.sign(rail0_id, { signature: sig.to_hex })
+buyer.payments.sign(rail0_id, { signature: sig.to_hex })
 
 # 3. Payee prepares + broadcasts the on-chain authorize tx (signs it locally).
 #    payment:/operation: are what the gateway's transaction is CHECKED against before
 #    the key signs it (see "Payment lifecycle"); `payment` is the record read from the gateway.
-payment = client.payments.get(rail0_id)
-prep    = client.payments.authorize_prepare(rail0_id)
+payment = merchant.payments.get(rail0_id)
+prep    = merchant.payments.authorize_prepare(rail0_id)
 raw     = Rail0::Signing.sign_transaction(prep[:unsigned_transaction], MERCHANT_PRIVATE_KEY,
                                           payment: payment, operation: "authorize")
-client.payments.authorize(rail0_id, { signed_transaction: raw })   # HTTP 202 (async)
+merchant.payments.authorize(rail0_id, { signed_transaction: raw })   # HTTP 202 (async)
 
 # 4. Wait until nothing is in flight, then read the outcome: settled is not success.
-state = client.payments.wait_until_settled(rail0_id)
+state = merchant.payments.wait_until_settled(rail0_id)
 raise "authorize failed: #{state[:last_error_code]}" unless state[:status] == "authorized"
 
 # 5. Payee captures the escrowed funds (partial capture is supported).
-cap = client.payments.capture_prepare(rail0_id, "50.00")
+cap = merchant.payments.capture_prepare(rail0_id, "50.00")
 raw = Rail0::Signing.sign_transaction(cap[:unsigned_transaction], MERCHANT_PRIVATE_KEY,
                                       payment: payment, operation: "capture", amount: "50.00")
-client.payments.capture(rail0_id, { signed_transaction: raw })
+merchant.payments.capture(rail0_id, { signed_transaction: raw })
 ```
 
 All methods return a `Hash` with symbol keys (or raise `Rail0::ApiError`). A

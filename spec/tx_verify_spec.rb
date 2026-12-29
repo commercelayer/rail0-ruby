@@ -172,13 +172,15 @@ RSpec.describe Rail0::TxVerify do
         .to raise_error(Rail0::TxVerify::RefusedSignature, /without the payment/)
     end
 
-    it "skips what the payment record cannot support, but never the value or `to` check" do
-      bare = { rail0_contract: contract }
-      expect { verify(unsigned, pay: bare, signer_address: nil) }.not_to raise_error
-      expect { verify(unsigned(value: 1), pay: bare, signer_address: nil) }
-        .to raise_error(Rail0::TxVerify::RefusedSignature, /attaches native currency/)
-      ["", "0x", "not-an-id", "0xabc", nil].each do |id|
-        expect { verify(unsigned, pay: bare.merge(rail0_id: id)) }.not_to raise_error
+    it "refuses a payment record that cannot back a comparison" do
+      expect { verify(unsigned, pay: payment) }.not_to raise_error
+      [nil, 0, ""].each do |chain_id|
+        expect { verify(unsigned, pay: payment.merge(chain_id: chain_id)) }
+          .to raise_error(Rail0::TxVerify::RefusedSignature, /without the payment's chain_id/)
+      end
+      [nil, "", "0x", "not-an-id", "0xabc", "0x#{'zz' * 32}"].each do |id|
+        expect { verify(unsigned, pay: payment.merge(rail0_id: id)) }
+          .to raise_error(Rail0::TxVerify::RefusedSignature, /without the payment's rail0_id/)
       end
     end
 
