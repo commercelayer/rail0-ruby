@@ -1,7 +1,9 @@
 # frozen_string_literal: true
 
 require_relative "../amount"
+require_relative "cursor_walk"
 require_relative "query"
+require_relative "settling"
 
 module Rail0
   module Resources
@@ -26,6 +28,8 @@ module Rail0
     # back (base units; nil for a proof).
     class Payouts
       include Query
+      include CursorWalk
+      include Settling
 
       # What a payout is for: "proof" (the small test transfer that verifies a
       # destination) or "payout" (the default).
@@ -53,7 +57,9 @@ module Rail0
       # @param page [Integer, nil] Page number (1-based).
       # @param per_page [Integer, nil] Items per page (default 25, max 100).
       # @param after [String, nil] Cursor paging, as on {Payments#list}: the previous page's
-      #   `meta[:next_cursor]`; no total, and not combinable with `page:` or another sort.
+      #   `meta[:next_cursor]`, or "" for the FIRST page (nil asks for page-number paging, which
+      #   answers no cursor); no total, and not combinable with `page:` or another sort.
+      #   {list_all} does the walking.
       # @return [Hash] { data: Array<Hash>, meta: { page:, per_page:, total:, total_pages:, links:,
       #   next_cursor: } }
       def list(destination_id: nil, wallet_id: nil, status: nil, purpose: nil, created_from: nil,
@@ -62,6 +68,19 @@ module Rail0
                             purpose: purpose, created_from: created_from, created_to: created_to,
                             sort: sort, page: page, per_page: per_page, after: after)
         http.get_list("/payouts#{query}")
+      end
+
+      # Every payout matching the filters, newest first, walking the pages by cursor.
+      #
+      #   client.payouts.list_all(status: "failed").each { |payout| puts payout[:error_code] }
+      #
+      # @param filters [Hash] The filters of {list}, +per_page:+ included (default 100 here).
+      #   +page:+ raises ArgumentError.
+      # @yieldparam payout [Hash]
+      # @return [Enumerator] when no block is given; pages are fetched as they are reached.
+      def list_all(per_page: 100, after: "", **filters, &block)
+        refuse_page!(filters)
+        walk_cursor("/payouts", after.to_s, ->(cursor) { list(per_page: per_page, after: cursor, **filters) }, &block)
       end
 
       # Prepare a transfer to a destination (POST /payouts/prepare): 201 with a new pending
@@ -103,6 +122,27 @@ module Rail0
       # @return [Hash]
       def get(id)
         http.get("/payouts/#{segment(id)}", key: :id)
+      end
+
+      # Wait for a payout to settle: reads it every +interval+ seconds until its +status+ is
+      # +confirmed+ or +failed+, and returns
+      # it. The first read is immediate.
+      #
+      # It says nothing about SUCCESS: read +status+, and +error_code+ on a failed one.
+      #
+      # A read that fails for the network, a 429 (its Retry-After is honored) or a 5xx is tried
+      # again until the deadline; any other error is raised at once. A read already under way
+      # at the deadline runs to the client's own +timeout+.
+      # @param id [String] Payout uuid.
+      # @param timeout [Numeric] Seconds to wait in all.
+      # @param interval [Numeric] Seconds between reads, greater than 0.
+      # @return [Hash] The payout, as {get} answers it.
+      # @raise [Rail0::WaitTimeoutError] at the deadline, carrying the +id+ and the +last+ record
+      #   read. The operation may still complete.
+      def wait_until_settled(id, timeout: 300, interval: 3)
+        poll_until_settled("payout", id, "/payouts/#{segment(id)}",
+                           timeout: timeout, interval: interval,
+                           settled: ->(payout) { %w[confirmed failed].include?(payout[:status]) })
       end
 
       # The payout's audit trail, newest first.

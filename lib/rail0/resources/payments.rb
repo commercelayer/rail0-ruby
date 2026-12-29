@@ -1,7 +1,9 @@
 # frozen_string_literal: true
 
 require_relative "../amount"
+require_relative "cursor_walk"
 require_relative "query"
+require_relative "settling"
 
 module Rail0
   module Resources
@@ -20,6 +22,8 @@ module Rail0
       private_constant :UNSET
 
       include Query
+      include CursorWalk
+      include Settling
 
       # Operations accepted by the prepare/submit endpoints.
       OPERATIONS = %w[authorize capture charge void release refund].freeze
@@ -78,7 +82,8 @@ module Rail0
       # @param after [String, nil] Cursor paging: the previous page's `meta[:next_cursor]`.
       #   Walks newest first at a constant cost per page, with no total (`total` reads 0);
       #   `page:` and any `sort:` other than "-created_at" beside it are 422 `invalid_cursor`.
-      #   Omit it on the first page (pass `per_page:` alone) and follow `next_cursor` until nil.
+      #   Pass "" for the FIRST page (nil asks for page-number paging, which answers no cursor)
+      #   and follow `next_cursor` until nil. {list_all} does that walking.
       # @return [Hash] { data: Array<Hash>, meta: { page:, per_page:, total:, total_pages:, links:,
       #   next_cursor: } }. Each row
       #   carries, besides the payment fields, `chain_id`, `decimals` (Integer, or nil when
@@ -101,6 +106,20 @@ module Rail0
                             expiring_within: expiring_within,
                             sort: sort, page: page, per_page: per_page, after: after)
         http.get_list("/payments#{query}")
+      end
+
+      # Every payment matching the filters, newest first, walking the pages by cursor.
+      #
+      #   client.payments.list_all(status: "authorized").each { |payment| puts payment[:rail0_id] }
+      #   client.payments.list_all.first(10)   # one page fetched, no more
+      #
+      # @param filters [Hash] The filters of {list}, +per_page:+ included (default 100 here).
+      #   +page:+ raises ArgumentError.
+      # @yieldparam payment [Hash]
+      # @return [Enumerator] when no block is given; pages are fetched as they are reached.
+      def list_all(per_page: 100, after: "", **filters, &block)
+        refuse_page!(filters)
+        walk_cursor("/payments", after.to_s, ->(cursor) { list(per_page: per_page, after: cursor, **filters) }, &block)
       end
 
       # Create a payment. Returns the record — when still unsigned it embeds the
@@ -134,6 +153,28 @@ module Rail0
       #   10**decimals to render them) and `in_flight` (Boolean — see {list}).
       def get(id)
         http.get("/payments/#{segment(id)}", key: :id)
+      end
+
+      # Wait for a payment to settle: reads it every +interval+ seconds until +in_flight+ is false, and returns
+      # it. The first read is immediate.
+      #
+      # It says nothing about SUCCESS: a failed operation leaves +status+ where it was and
+      # sets +last_error_code+. Read both.
+      #
+      # A read that fails for the network, a 429 (its Retry-After is honored) or a 5xx is tried
+      # again until the deadline; any other error is raised at once. A read already under way
+      # at the deadline runs to the client's own +timeout+.
+      # @param id [String] Payment UUID or rail0_id.
+      # @param timeout [Numeric] Seconds to wait in all.
+      # @param interval [Numeric] Seconds between reads, greater than 0.
+      # @return [Hash] The payment, as {get} answers it.
+      # @raise [Rail0::WaitTimeoutError] at the deadline, carrying the +id+ and the +last+ record
+      #   read. The operation may still complete.
+      def wait_until_settled(id, timeout: 300, interval: 3)
+        # `== false`, not falsy: a missing in_flight says nothing, least of all "settled".
+        poll_until_settled("payment", id, "/payments/#{segment(id)}",
+                           timeout: timeout, interval: interval,
+                           settled: ->(payment) { payment[:in_flight] == false })
       end
 
       # Set or clear a payment's off-chain fields (PATCH /payments/{id}).
