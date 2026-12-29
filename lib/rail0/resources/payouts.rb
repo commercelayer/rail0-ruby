@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require_relative "../amount"
 require_relative "query"
 
 module Rail0
@@ -92,7 +93,7 @@ module Rail0
       #   the gateway defaults to +true+.
       # @return [Hash] The pending payout.
       def prepare(destination_id:, purpose: nil, amount: nil, keep_refund_reserve: nil, keep_gas_reserve: nil)
-        body = { destination_id: destination_id, purpose: purpose, amount: amount,
+        body = { destination_id: destination_id, purpose: purpose, amount: Amount.plain(amount),
                  keep_refund_reserve: keep_refund_reserve, keep_gas_reserve: keep_gas_reserve }.compact
         http.post("/payouts/prepare", body, key: :id)
       end
@@ -144,12 +145,15 @@ module Rail0
       # @param destination [Hash, nil] The destination the payout must be for.
       # @param amount [String, nil] The human decimal passed to prepare (not "all").
       # @param decimals [Integer, nil] The token's decimals, required with +amount:+.
+      # @param max_fee_wei [Integer, String, nil] Refuse a transaction whose network fee could
+      #   exceed this (see {Rail0::Signing.sign_transaction}).
       # @return [Hash] The payout, now +submitted+.
-      def sign_and_submit(payout, private_key, destination: nil, amount: nil, decimals: nil)
+      def sign_and_submit(payout, private_key, destination: nil, amount: nil, decimals: nil, max_fee_wei: nil)
         require_relative "../signing"
 
         raw = Rail0::Signing.sign_payout(payout, private_key, destination: destination,
-                                                              amount: amount, decimals: decimals)
+                                                              amount: amount, decimals: decimals,
+                                                              max_fee_wei: max_fee_wei)
         submit(payout[:id] || payout["id"], { signed_transaction: raw })
       end
 

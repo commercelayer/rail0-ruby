@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require_relative "../amount"
 require_relative "query"
 
 module Rail0
@@ -121,7 +122,7 @@ module Rail0
       # @param fields [Hash] Field keywords, used when +params+ is omitted.
       # @return [Hash]
       def create(params = nil, idempotency_key: nil, **fields)
-        body    = params || fields
+        body    = Amount.plain_in(params || fields)
         headers = idempotency_key ? { "Idempotency-Key" => idempotency_key } : {}
         http.post("/payments", body, headers: headers, key: :id)
       end
@@ -260,6 +261,7 @@ module Rail0
       # with different terms is refused 422 +idempotency_key_reused+. Scoped to this
       # payment. (rail0-gateway#331)
       def prepare(id, operation, body = nil, idempotency_key: nil)
+        body = Amount.plain_in(body)
         http.post("/payments/#{segment(id)}/#{segment(operation)}/prepare", body,
                   headers: idempotency_headers(idempotency_key), key: prepare_key(operation, body))
       end
