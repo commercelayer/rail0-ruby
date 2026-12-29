@@ -44,6 +44,17 @@ RSpec.describe Rail0::PayoutVerify do
     expect(&block).to raise_error(Rail0::TxVerify::RefusedSignature, /\Arefusing to sign: .*#{pattern}/)
   end
 
+  it "holds the network fee to max_fee_wei:, when signing too" do
+    fee = 60_000 * 2_000_000_000
+    expect { verify(max_fee_wei: fee) }.not_to raise_error
+    expect_refusal("the network fee could reach #{fee} wei, above your limit of #{fee - 1}") do
+      Rail0::Signing.sign_payout(payout, PAYOUT_KEY, max_fee_wei: fee - 1)
+    end
+    client = Rail0::Client.new(base_url: BASE_URL)
+    expect_refusal("network fee") { client.payouts.sign_and_submit(payout, PAYOUT_KEY, max_fee_wei: 1) }
+    expect(a_request(:any, /api/)).not_to have_been_made
+  end
+
   it "pins the transfer selector to keccak256(\"transfer(address,uint256)\")" do
     expect(Eth::Util.keccak256(described_class::TRANSFER_SIGNATURE)[0, 4].unpack1("H*"))
       .to eq(described_class::TRANSFER_SELECTOR)

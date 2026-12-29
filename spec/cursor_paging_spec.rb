@@ -43,18 +43,18 @@ RSpec.describe "cursor paging" do
   end
 
   it "walks a whole collection by following next_cursor" do
-    stub_request(:get, "#{BASE_URL}/payouts?per_page=1")
+    stub_request(:get, "#{BASE_URL}/payouts?after=&per_page=1")
       .to_return(status: 200, body: [{ id: "a" }].to_json, headers: json.merge("X-Next-Cursor" => "k1"))
     stub_request(:get, "#{BASE_URL}/payouts?per_page=1&after=k1")
       .to_return(status: 200, body: [{ id: "b" }].to_json, headers: json)
 
     ids = []
-    cursor = nil
-    loop do
+    # "" and not nil: the gateway answers a cursor only when `after` is present.
+    cursor = ""
+    while cursor
       page = client.payouts.list(per_page: 1, after: cursor)
       ids.concat(page[:data].map { |r| r[:id] })
       cursor = page[:meta][:next_cursor]
-      break if cursor.nil?
     end
 
     expect(ids).to eq(%w[a b])

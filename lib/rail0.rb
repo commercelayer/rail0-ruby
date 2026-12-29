@@ -9,8 +9,11 @@
 # no path at all. (#5)
 
 require_relative "rail0/version"
+require_relative "rail0/openssl_version" # first: see the file
 require_relative "rail0/error_hints"
 require_relative "rail0/api_error"
+require_relative "rail0/unexpected_response_error"
+require_relative "rail0/wait_timeout_error"
 require_relative "rail0/backoff"
 require_relative "rail0/default_logger"
 require_relative "rail0/request"

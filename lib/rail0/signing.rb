@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 require "json"
+require_relative "openssl_version"
+require_relative "eth_gem"
 
 begin
   original_verbose = $VERBOSE
@@ -8,7 +10,9 @@ begin
   require "eth"
 rescue LoadError => e
   raise e,
-        "Rail0::Signing requires the 'eth' gem. Add `gem 'eth', '~> 0.5'` to your Gemfile."
+        Rail0::EthGem.load_error_message(
+          e, "Rail0::Signing requires the 'eth' gem. Add `gem 'eth', '~> 0.5'` to your Gemfile."
+        )
 ensure
   $VERBOSE = original_verbose
 end
@@ -29,7 +33,7 @@ module Rail0
   # ## Typical usage (simplest path)
   #
   #   resp = client.payments.create(chain_id: 84532, mode: "authorize", amount: "100.00", token: "0x...", payer: "0x...", payee: "0x...")
-  #   sig  = Rail0::Signing.sign_signing_payload(resp[:signing_payload], BUYER_PRIVATE_KEY, payment: resp)
+  #   sig  = Rail0::Signing.sign_signing_payload(resp[:signing_payload], BUYER_PRIVATE_KEY, payment: resp, amount: "100.00")
   #   client.payments.sign(resp[:rail0_id], { signature: sig.to_hex })
   #
   module Signing
@@ -263,15 +267,21 @@ module Rail0
     # @param payment [Hash, nil] The payment record the transaction is for.
     # @param operation [String, Symbol, nil] The operation the prepare was called for.
     # @param amount [String, nil] The human decimal passed to the prepare (capture/refund).
+    # @param max_fee_wei [Integer, String, nil] Refuse to sign when gas_limit × max_fee_per_gas,
+    #   the most the network can charge, exceeds this; nil (the default) sets no limit. In the
+    #   smallest unit of the chain's native currency: on Arc that is USDC with 18 decimals,
+    #   so 0.20 USDC is 200000000000000000.
     # @return [String] 0x-prefixed RLP-encoded signed transaction.
-    def self.sign_transaction(unsigned_transaction, private_key, payment: nil, operation: nil, amount: nil)
+    def self.sign_transaction(unsigned_transaction, private_key, payment: nil, operation: nil, amount: nil,
+                              max_fee_wei: nil)
       key = private_key.is_a?(Eth::Key) ? private_key : Eth::Key.new(priv: private_key.delete_prefix("0x"))
 
-      if payment || operation
+      if payment || operation || max_fee_wei
         # Before the transaction is even assembled: one that fails the check must
         # leave no signature behind.
         TxVerify.verify(unsigned_transaction, payment: payment, operation: operation,
-                                              amount: amount, signer: key.address.to_s)
+                                              amount: amount, signer: key.address.to_s,
+                                              max_fee_wei: max_fee_wei)
       else
         warn("Rail0::Signing.sign_transaction without payment:/operation: signs the gateway's " \
              "transaction blindly and is deprecated; pass the payment record and the operation " \
@@ -307,14 +317,39 @@ module Rail0
     # @param destination [Hash, nil] the registered destination the payout must be for
     # @param amount [String, nil] the human decimal passed to prepare (not "all")
     # @param decimals [Integer, nil] the token's decimals, required with +amount:+
+    # @param max_fee_wei [Integer, String, nil] as on {sign_transaction}
     # @return [String] 0x-prefixed RLP-encoded signed transaction
-    def self.sign_payout(payout, private_key, destination: nil, amount: nil, decimals: nil)
+    def self.sign_payout(payout, private_key, destination: nil, amount: nil, decimals: nil, max_fee_wei: nil)
       key = private_key.is_a?(Eth::Key) ? private_key : Eth::Key.new(priv: private_key.delete_prefix("0x"))
       unsigned = payout.is_a?(Hash) ? (payout[:unsigned_transaction] || payout["unsigned_transaction"]) : nil
       tx = PayoutVerify.verify(unsigned, payout: payout, destination: destination, amount: amount,
-                                         decimals: decimals, signer: key.address.to_s)
+                                         decimals: decimals, signer: key.address.to_s,
+                                         max_fee_wei: max_fee_wei)
+      warn_unchecked_proof(payout, amount)
       assemble_and_sign(tx, key)
     end
+
+    # Warns, once per process and per kind, that a signature was made without the caller's own
+    # amount: the payload or the payout was then compared only with the record the same
+    # gateway sent. A plain warning, not a :deprecated one like the blind forms':
+    # Ruby hides that category by default, and this is about money, not about an old call.
+    UNCHECKED_WARNED = {} # rubocop:disable Style/MutableConstant -- the once-per-process memory
+    UNCHECKED_LOCK   = Mutex.new
+    private_constant :UNCHECKED_WARNED, :UNCHECKED_LOCK
+
+    def self.warn_unchecked_amount(kind, message)
+      first = UNCHECKED_LOCK.synchronize { UNCHECKED_WARNED[kind] ? false : UNCHECKED_WARNED[kind] = true }
+      warn(message) if first
+    end
+
+    def self.warn_unchecked_proof(payout, amount)
+      return unless amount.to_s.strip.empty? && (payout[:purpose] || payout["purpose"]).to_s == "proof"
+
+      warn_unchecked_amount(:proof, "Rail0::Signing.sign_payout without amount: checks only the proof amount the " \
+                                    "gateway put in the payout; pass amount: and decimals: to hold it to yours")
+    end
+
+    private_class_method :warn_unchecked_amount, :warn_unchecked_proof
 
     # Assembles the EIP-1559 transaction from the gateway's field-set and signs it with
     # +key+ (an Eth::Key). Shared by {sign_transaction} and {sign_payout}, AFTER their
@@ -369,7 +404,7 @@ module Rail0
     #
     #   payment = client.payments.create(chain_id: 84532, mode: "authorize", amount: "100.00", ...)
     #   sig = Rail0::Signing.sign_signing_payload(payment[:signing_payload], BUYER_PRIVATE_KEY,
-    #                                             payment: payment)
+    #                                             payment: payment, amount: "100.00")
     #   client.payments.sign(payment[:rail0_id], { signature: sig.to_hex })
     #
     #   payment = client.payments.get(rail0_id)
@@ -384,7 +419,9 @@ module Rail0
     # @param signing_payload [Hash] the response's +signing_payload+
     # @param private_key [String, Eth::Key, #sign] the signer
     # @param payment [Hash] the payment record the authorization is for
-    # @param amount [String, nil] the human decimal asked for (refund); nil = the payment's amount
+    # @param amount [String, nil] the human decimal YOU asked for, on a create as on a refund.
+    #   Nil compares with the payment's own amount, which the same gateway sent: a wrong one
+    #   passes (a warning says so, once per process).
     # @return [Eip3009Signature]
     def self.sign_signing_payload(signing_payload, private_key, payment:, amount: nil)
       signer = signer_for(private_key)
@@ -395,6 +432,10 @@ module Rail0
       end
 
       PayloadVerify.verify(signing_payload, payment: payment, signer: signer.address.to_s, amount: amount)
+      if amount.to_s.strip.empty?
+        warn_unchecked_amount(:payload, "Rail0::Signing.sign_signing_payload without amount: checks only the amount " \
+                                        "the gateway put in the payment; pass amount: to hold it to yours")
+      end
       sign_verbatim(signer, signing_payload)
     end
 

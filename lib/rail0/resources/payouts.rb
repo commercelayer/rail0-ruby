@@ -1,6 +1,9 @@
 # frozen_string_literal: true
 
+require_relative "../amount"
+require_relative "cursor_walk"
 require_relative "query"
+require_relative "settling"
 
 module Rail0
   module Resources
@@ -25,6 +28,8 @@ module Rail0
     # back (base units; nil for a proof).
     class Payouts
       include Query
+      include CursorWalk
+      include Settling
 
       # What a payout is for: "proof" (the small test transfer that verifies a
       # destination) or "payout" (the default).
@@ -52,7 +57,9 @@ module Rail0
       # @param page [Integer, nil] Page number (1-based).
       # @param per_page [Integer, nil] Items per page (default 25, max 100).
       # @param after [String, nil] Cursor paging, as on {Payments#list}: the previous page's
-      #   `meta[:next_cursor]`; no total, and not combinable with `page:` or another sort.
+      #   `meta[:next_cursor]`, or "" for the FIRST page (nil asks for page-number paging, which
+      #   answers no cursor); no total, and not combinable with `page:` or another sort.
+      #   {list_all} does the walking.
       # @return [Hash] { data: Array<Hash>, meta: { page:, per_page:, total:, total_pages:, links:,
       #   next_cursor: } }
       def list(destination_id: nil, wallet_id: nil, status: nil, purpose: nil, created_from: nil,
@@ -61,6 +68,19 @@ module Rail0
                             purpose: purpose, created_from: created_from, created_to: created_to,
                             sort: sort, page: page, per_page: per_page, after: after)
         http.get_list("/payouts#{query}")
+      end
+
+      # Every payout matching the filters, newest first, walking the pages by cursor.
+      #
+      #   client.payouts.list_all(status: "failed").each { |payout| puts payout[:error_code] }
+      #
+      # @param filters [Hash] The filters of {list}, +per_page:+ included (default 100 here).
+      #   +page:+ raises ArgumentError.
+      # @yieldparam payout [Hash]
+      # @return [Enumerator] when no block is given; pages are fetched as they are reached.
+      def list_all(per_page: 100, after: "", **filters, &block)
+        refuse_page!(filters)
+        walk_cursor("/payouts", after.to_s, ->(cursor) { list(per_page: per_page, after: cursor, **filters) }, &block)
       end
 
       # Prepare a transfer to a destination (POST /payouts/prepare): 201 with a new pending
@@ -92,16 +112,37 @@ module Rail0
       #   the gateway defaults to +true+.
       # @return [Hash] The pending payout.
       def prepare(destination_id:, purpose: nil, amount: nil, keep_refund_reserve: nil, keep_gas_reserve: nil)
-        body = { destination_id: destination_id, purpose: purpose, amount: amount,
+        body = { destination_id: destination_id, purpose: purpose, amount: Amount.plain(amount),
                  keep_refund_reserve: keep_refund_reserve, keep_gas_reserve: keep_gas_reserve }.compact
-        http.post("/payouts/prepare", body)
+        http.post("/payouts/prepare", body, key: :id)
       end
 
       # Read one payout.
       # @param id [String] Payout uuid.
       # @return [Hash]
       def get(id)
-        http.get("/payouts/#{segment(id)}")
+        http.get("/payouts/#{segment(id)}", key: :id)
+      end
+
+      # Wait for a payout to settle: reads it every +interval+ seconds until its +status+ is
+      # +confirmed+ or +failed+, and returns
+      # it. The first read is immediate.
+      #
+      # It says nothing about SUCCESS: read +status+, and +error_code+ on a failed one.
+      #
+      # A read that fails for the network, a 429 (its Retry-After is honored) or a 5xx is tried
+      # again until the deadline; any other error is raised at once. A read already under way
+      # at the deadline runs to the client's own +timeout+.
+      # @param id [String] Payout uuid.
+      # @param timeout [Numeric] Seconds to wait in all.
+      # @param interval [Numeric] Seconds between reads, greater than 0.
+      # @return [Hash] The payout, as {get} answers it.
+      # @raise [Rail0::WaitTimeoutError] at the deadline, carrying the +id+ and the +last+ record
+      #   read. The operation may still complete.
+      def wait_until_settled(id, timeout: 300, interval: 3)
+        poll_until_settled("payout", id, "/payouts/#{segment(id)}",
+                           timeout: timeout, interval: interval,
+                           settled: ->(payout) { %w[confirmed failed].include?(payout[:status]) })
       end
 
       # The payout's audit trail, newest first.
@@ -120,7 +161,7 @@ module Rail0
       # @param params [Hash] { signed_transaction: "0x…" }.
       # @return [Hash] The payout.
       def submit(id, params)
-        http.post("/payouts/#{segment(id)}/submit", params)
+        http.post("/payouts/#{segment(id)}/submit", params, key: :id)
       end
 
       # Verify, sign and submit a prepared payout in one call.
@@ -144,12 +185,15 @@ module Rail0
       # @param destination [Hash, nil] The destination the payout must be for.
       # @param amount [String, nil] The human decimal passed to prepare (not "all").
       # @param decimals [Integer, nil] The token's decimals, required with +amount:+.
+      # @param max_fee_wei [Integer, String, nil] Refuse a transaction whose network fee could
+      #   exceed this (see {Rail0::Signing.sign_transaction}).
       # @return [Hash] The payout, now +submitted+.
-      def sign_and_submit(payout, private_key, destination: nil, amount: nil, decimals: nil)
+      def sign_and_submit(payout, private_key, destination: nil, amount: nil, decimals: nil, max_fee_wei: nil)
         require_relative "../signing"
 
         raw = Rail0::Signing.sign_payout(payout, private_key, destination: destination,
-                                                              amount: amount, decimals: decimals)
+                                                              amount: amount, decimals: decimals,
+                                                              max_fee_wei: max_fee_wei)
         submit(payout[:id] || payout["id"], { signed_transaction: raw })
       end
 
@@ -159,7 +203,7 @@ module Rail0
       # @param id [String] Payout uuid.
       # @return [Hash] The payout.
       def resend(id)
-        http.post("/payouts/#{segment(id)}/resend")
+        http.post("/payouts/#{segment(id)}/resend", key: :id)
       end
 
       # Cancel an UNSIGNED pending payout: it becomes +failed+ with +error_code+ "cancelled"
@@ -168,7 +212,7 @@ module Rail0
       # @param id [String] Payout uuid.
       # @return [Hash] The payout.
       def cancel(id)
-        http.post("/payouts/#{segment(id)}/cancel")
+        http.post("/payouts/#{segment(id)}/cancel", key: :id)
       end
 
       # Report a transfer the wallet broadcast itself, by hash (POST /payouts/{id}/submitted,
@@ -179,7 +223,7 @@ module Rail0
       # @param params [Hash] { transaction_hash: "0x…" }.
       # @return [Hash] The payout, now +submitted+.
       def submit_by_hash(id, params)
-        http.post("/payouts/#{segment(id)}/submitted", params)
+        http.post("/payouts/#{segment(id)}/submitted", params, key: :id)
       end
     end
   end

@@ -87,12 +87,8 @@ RSpec.describe Rail0::Resources::Analytics do
       expect(stub).to have_been_requested
     end
 
-    it "drops filters the gateway does not know" do
-      stub_get("/analytics/summary", summary_body)
-
-      client.analytics.summary(bogus: "x")
-
-      expect(a_request(:get, "#{BASE_URL}/analytics/summary")).to have_been_made
+    it "refuses a filter the gateway does not know" do
+      expect { client.analytics.summary(status: "captured", bogus: "x") }.to raise_error(ArgumentError, /bogus/)
     end
   end
 

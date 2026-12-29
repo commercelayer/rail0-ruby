@@ -5,6 +5,10 @@ module Rail0
   # triple the gateway answers with. `detail` is written to be shown to a user; `hint` is
   # this SDK's own advice, present only for codes worth adding a next step to.
   class ApiError < StandardError
+    # The {#error} of an answer that carries no code of the gateway's: a proxy's page, or
+    # a body that is not a JSON object.
+    UNKNOWN_ERROR = "unknown_error"
+
     # @!attribute [r] status
     #   @return [Integer] HTTP status code (e.g. 404, 409, 422).
     # @!attribute [r] error
@@ -25,20 +29,27 @@ module Rail0
     #     the limiter buckets by wall clock, so the gateway computes the remainder exactly
     #     (the same number it sends as RateLimit-Reset). Rail0::Backoff still clamps it,
     #     against a hostile or misconfigured value from anything in between.
-    attr_reader :status, :error, :title, :detail, :retry_after
+    # @!attribute [r] body
+    #   @return [Hash, Array, String, nil] The whole parsed error body, symbol-keyed, for the
+    #     extras some codes carry: +payout_id+ with "payout_in_progress", +transaction_id+
+    #     with "idempotency_key_reused". Nil when it was not JSON. As received, nothing
+    #     masked: mind where it is logged.
+    attr_reader :status, :error, :title, :detail, :retry_after, :body
 
     # @param status [Integer]
     # @param error [String]
     # @param message [String] The detail; kept positional for compatibility.
     # @param title [String, nil]
     # @param retry_after [Integer, nil]
-    def initialize(status, error, message, title: nil, retry_after: nil)
+    # @param body [Hash, Array, String, nil]
+    def initialize(status, error, message, title: nil, retry_after: nil, body: nil)
       super(message)
       @status = status
       @error = error
       @title = title
       @detail = message
       @retry_after = retry_after
+      @body = body
       freeze
     end
 

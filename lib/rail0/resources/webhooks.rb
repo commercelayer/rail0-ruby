@@ -71,14 +71,14 @@ module Rail0
       #   naming the topic that collided.
       # @return [Hash] webhook record including shared_secret
       def create(name:, callback_url:, topics:)
-        http.post("/webhooks", { name: name, callback_url: callback_url, topics: Array(topics) })
+        http.post("/webhooks", { name: name, callback_url: callback_url, topics: Array(topics) }, key: :id)
       end
 
       # Fetch a single webhook.
       # @param id [String] Webhook UUID.
       # @return [Hash]
       def get(id)
-        http.get("/webhooks/#{segment(id)}")
+        http.get("/webhooks/#{segment(id)}", key: :id)
       end
 
       # Update a webhook's name, callback_url, and/or topics.
@@ -94,21 +94,21 @@ module Rail0
         body[:name]         = name          unless name.nil?
         body[:callback_url] = callback_url  unless callback_url.nil?
         body[:topics]       = Array(topics) unless topics.nil?
-        http.patch("/webhooks/#{segment(id)}", body)
+        http.patch("/webhooks/#{segment(id)}", body, key: :id)
       end
 
       # Re-enable a disabled webhook.
       # @param id [String] Webhook UUID.
       # @return [Hash]
       def enable(id)
-        http.put("/webhooks/#{segment(id)}/enable")
+        http.put("/webhooks/#{segment(id)}/enable", key: :id)
       end
 
       # Disable a webhook (stops deliveries without deleting it).
       # @param id [String] Webhook UUID.
       # @return [Hash]
       def disable(id)
-        http.put("/webhooks/#{segment(id)}/disable")
+        http.put("/webhooks/#{segment(id)}/disable", key: :id)
       end
 
       # Generate a new shared secret, returned once on the response.
@@ -124,14 +124,14 @@ module Rail0
       # @param id [String] Webhook UUID.
       # @return [Hash] webhook record including the new shared_secret
       def rotate_secret(id)
-        http.put("/webhooks/#{segment(id)}/rotate_secret")
+        http.put("/webhooks/#{segment(id)}/rotate_secret", key: :id)
       end
 
       # Reset the delivery circuit breaker and re-enable the webhook.
       # @param id [String] Webhook UUID.
       # @return [Hash]
       def reset_circuit(id)
-        http.put("/webhooks/#{segment(id)}/reset_circuit")
+        http.put("/webhooks/#{segment(id)}/reset_circuit", key: :id)
       end
 
       # Send a test event to the webhook's callback now and report what it did

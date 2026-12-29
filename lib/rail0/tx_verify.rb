@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "json"
+require_relative "amount"
 
 module Rail0
   # Pre-sign verification of a gateway-built unsigned transaction.
@@ -89,20 +90,22 @@ module Rail0
     #
     # Every right-hand side is something the caller supplied or derived locally — never
     # the prepare response itself. FAIL-CLOSED on what cannot be compared: an unknown
-    # operation, a capture/refund without an +amount+, a payment with no
-    # +rail0_contract+ or with unknown +decimals+ refuses rather than skips. Only the paymentId comparison is skipped,
-    # when the payment carries no usable +rail0_id+.
+    # operation, a capture/refund without an +amount+, a payment with no +chain_id+,
+    # +rail0_id+ or +rail0_contract+, or with unknown +decimals+, refuses rather than skips.
     #
     # @param unsigned_transaction [String, Hash] the prepare response's field-set
     # @param payment [Hash] the payment record (from +payments.create+ / +payments.get+)
     # @param operation [String, Symbol] the operation the prepare was called for
     # @param amount [String, nil] the human decimal passed to the prepare (capture/refund)
     # @param signer [String, nil] the address of the key about to sign, or nil to skip
+    # @param max_fee_wei [Integer, String, nil] refuse a network fee above this (see
+    #   {check_network_fee}), or nil to skip
     # @return [Hash] the transaction, string-keyed
-    def self.verify(unsigned_transaction, payment:, operation:, amount: nil, signer: nil)
+    def self.verify(unsigned_transaction, payment:, operation:, amount: nil, signer: nil, max_fee_wei: nil)
       tx = parse(unsigned_transaction)
       pay = payment_fields(payment)
       check_header(tx, pay, signer)
+      check_network_fee(tx, max_fee_wei)
 
       data = tx["data"].to_s
       # The operation before the payment id, so a swapped operation is named as such.
@@ -118,7 +121,8 @@ module Rail0
                "every RAIL0 operation is value-0")
       end
 
-      if pay[:chain_id] && !pay[:chain_id].to_i.zero? && fields["chain_id"].to_s != pay[:chain_id].to_s
+      refuse("cannot check the transaction's chain without the payment's chain_id") if pay[:chain_id].to_i.zero?
+      if fields["chain_id"].to_s != pay[:chain_id].to_s
         refuse("transaction targets chain #{fields['chain_id']} but this payment is on chain #{pay[:chain_id]}")
       end
 
@@ -198,11 +202,43 @@ module Rail0
       end
     end
 
+    # Refuses a transaction whose network fee could exceed the caller's limit: gas_limit ×
+    # max_fee_per_gas, the most the chain can charge for it. The rest of the checks bind what
+    # the transaction does, not what sending it costs. No limit, no check; with one, a
+    # figure that is missing or cannot be read refuses. Public because {Rail0::PayoutVerify}
+    # applies it too.
+    #
+    # The unit is the smallest of the chain's native currency. On Arc that is USDC with 18
+    # decimals (not the token's 6): 0.20 USDC is 200000000000000000.
+    # @param fields [Hash] the string-keyed transaction
+    # @param max_fee_wei [Integer, String, nil]
+    def self.check_network_fee(fields, max_fee_wei)
+      return if max_fee_wei.nil?
+
+      limit = whole_number(max_fee_wei)
+      raise ArgumentError, "max_fee_wei must be a whole number of wei, got #{max_fee_wei.inspect}" if limit.nil?
+
+      gas   = whole_number(fields["gas_limit"])
+      price = whole_number(fields["max_fee_per_gas"])
+      if gas.nil? || price.nil?
+        refuse("cannot check the network fee: gas_limit or max_fee_per_gas is missing or not a number")
+      end
+      fee = gas * price
+      refuse("the network fee could reach #{fee} wei, above your limit of #{limit}") if fee > limit
+    end
+
+    # An Integer, or a String the signer reads the same way (decimal or 0x hex). Never a
+    # Float, which would lose digits.
+    def self.whole_number(value)
+      number = value.is_a?(String) ? Integer(value, exception: false) : value
+      number if number.is_a?(Integer) && !number.negative?
+    end
+
     def self.same_address?(left, right)
       left.to_s.casecmp(right.to_s).zero?
     end
 
-    private_class_method :refuse, :same_address?
+    private_class_method :refuse, :whole_number, :same_address?
 
     # Scales the human amount the CALLER typed by the payment's token decimals, for
     # comparison against the calldata. nil when the operation takes no amount. For one
@@ -217,12 +253,13 @@ module Rail0
         refuse("the payment's token decimals are unknown, so the #{key} amount cannot be checked " \
                "(fetch the payment with payments.get first)")
       end
-      to_base_units(amount.to_s, Integer(pay[:decimals]))
+      to_base_units(Amount.plain(amount).to_s, Integer(pay[:decimals]))
     end
 
     # String math, no Float: "1.5" at 6 decimals is "1500000". More fractional digits
     # than the token has is a refusal, not a truncation — the gateway 422s such an
-    # amount, so dropping digits would compare against a figure never asked for.
+    # amount, so dropping digits would compare against a figure never asked for. Trailing
+    # zeros are not digits it lacks: like the gateway, "10.50000000" is 10.5.
     # Public because {Rail0::PayloadVerify} scales the caller's amount the same way.
     #
     # @param human [String] a decimal amount as the caller typed it ("1.5")
@@ -233,7 +270,7 @@ module Rail0
       s = human.strip
       refuse("amount #{human.inspect} is not a decimal number") unless s.match?(/\A\d+(\.\d+)?\z/)
       whole, frac = s.split(".", 2)
-      frac ||= ""
+      frac = frac.to_s.sub(/0+\z/, "")
       if frac.length > decimals
         refuse("amount #{human.inspect} has #{frac.length} decimal places, but this token has #{decimals}")
       end
@@ -290,10 +327,12 @@ module Rail0
     # the id always occupies bytes 4..36 of the calldata. A hostile gateway's most
     # profitable swap is +approve(spender, MAX)+ on the token contract, which this
     # rejects: approve's first argument is a left-padded address, so it cannot be a
-    # rail0_id. Skipped only when there is no usable rail0_id to compare against.
+    # rail0_id. A payment without a usable rail0_id is refused: nothing to compare with.
     def self.check_payment_id(data, rail0_id)
       want = strip_hex(rail0_id.to_s)
-      return if want.length != WORD_HEX
+      unless want.match?(/\A\h{64}\z/)
+        refuse("cannot check which payment the call acts on without the payment's rail0_id")
+      end
 
       raw = strip_hex(data)
       if raw.length < SELECTOR_HEX + WORD_HEX

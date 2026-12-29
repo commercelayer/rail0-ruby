@@ -111,14 +111,14 @@ module Rail0
         body = { wallet_id: wallet_id, chain_id: chain_id, token: token, address: address,
                  confirm_details: confirm_details, label: label, min_amount: min_amount,
                  no_minimum: (true if no_minimum == true) }.compact
-        http.post("/payout_destinations", body)
+        http.post("/payout_destinations", body, key: :id)
       end
 
       # Read one destination (any wallet of the account may).
       # @param id [String] Destination uuid.
       # @return [Hash]
       def get(id)
-        http.get("/payout_destinations/#{segment(id)}")
+        http.get("/payout_destinations/#{segment(id)}", key: :id)
       end
 
       # Update a destination. Only the keywords you PASS are sent, and at least one is
@@ -152,7 +152,7 @@ module Rail0
         check_label!(body[:label]) if body.key?(:label)
         check_minimum!(body)
 
-        http.patch("/payout_destinations/#{segment(id)}", body)
+        http.patch("/payout_destinations/#{segment(id)}", body, key: :id)
       end
 
       # Delete a destination (soft): it leaves the lists ({list} shows it again with
@@ -166,7 +166,7 @@ module Rail0
       # @param id [String] Destination uuid.
       # @return [Hash] The destination as it now stands.
       def delete(id)
-        http.delete("/payout_destinations/#{segment(id)}")
+        http.delete("/payout_destinations/#{segment(id)}", expect: :object, key: :id)
       end
 
       # What a payout to the destination would keep back in the wallet right now, computed
@@ -195,7 +195,7 @@ module Rail0
       # @param id [String] Destination uuid.
       # @return [Hash] The destination, now verified.
       def confirm(id)
-        http.post("/payout_destinations/#{segment(id)}/confirm")
+        http.post("/payout_destinations/#{segment(id)}/confirm", key: :id)
       end
 
       # The destination's audit trail, newest first: its own events and those of every
