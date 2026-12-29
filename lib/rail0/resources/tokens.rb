@@ -28,7 +28,7 @@ module Rail0
       # @return [Array<Hash>] chain_id, symbol, address, decimals, active
       def list(chain_id: nil, symbol: nil, active: nil)
         chain_id = nil if chain_id == 0
-        http.get("/tokens#{build_query(chain_id: chain_id, symbol: symbol, active: active)}")
+        http.get("/tokens#{build_query(chain_id: chain_id, symbol: symbol, active: active)}", expect: :array)
       end
     end
   end

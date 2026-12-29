@@ -693,14 +693,14 @@ RSpec.describe Rail0::Client do
     # /payments/{id}/{operation}/submitted shape — `dispute/close` is two segments, which
     # is why these need their own methods rather than an operation argument.
     it "reports a broadcast dispute by hash" do
-      stub = stub_post("/payments/#{PAYMENT_ID}/dispute/submitted", { status: "submitted" }, status: 202)
+      stub = stub_post("/payments/#{PAYMENT_ID}/dispute/submitted", { id: "tx-1", status: "submitted" }, status: 202)
       result = client.payments.dispute_submit_by_hash(PAYMENT_ID, { transaction_hash: "0x#{'ab' * 32}" })
       expect(stub).to have_been_requested
       expect(result[:status]).to eq("submitted")
     end
 
     it "reports a broadcast close-dispute by hash on the two-segment path" do
-      stub = stub_post("/payments/#{PAYMENT_ID}/dispute/close/submitted", { status: "submitted" }, status: 202)
+      stub = stub_post("/payments/#{PAYMENT_ID}/dispute/close/submitted", { id: "tx-1", status: "submitted" }, status: 202)
       client.payments.close_dispute_submit_by_hash(PAYMENT_ID, { transaction_hash: "0x#{'cd' * 32}" })
       expect(stub).to have_been_requested
     end

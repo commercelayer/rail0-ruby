@@ -32,7 +32,7 @@ module Rail0
       #   `sample_size` and keep a fixed fallback. A wait-deadline hint (e.g. 3 × p90_seconds,
       #   floored at your fallback), not a guarantee.
       def list(network_type: nil, symbol: nil)
-        http.get("/blockchains#{build_query(network_type: network_type, symbol: symbol)}")
+        http.get("/blockchains#{build_query(network_type: network_type, symbol: symbol)}", expect: :array)
       end
 
       # Picks one chain out of a {list} result by numeric chain id OR slug. No request.

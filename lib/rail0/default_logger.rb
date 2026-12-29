@@ -27,7 +27,16 @@ module Rail0
   #     base_url: "https://api.rail0.xyz",
   #     logger:   Rail0::DefaultLogger.new("rail0.log", level: Logger::WARN)
   #   )
+  #
+  # Bodies are printed with their secrets replaced by "[redacted]" (see {MASKED_KEYS}). Only
+  # this logger does that: a callable of your own receives the bodies as they are.
   class DefaultLogger < Logger
+    # Keys whose value is never printed, at any depth of a request or response body.
+    # +message+ is the SIWE message, half of a sign-in proof. +token+ is a session as often
+    # as a token address, and the key alone does not say which.
+    MASKED_KEYS = %w[token shared_secret signature signed_transaction message private_key authorization].freeze
+    MASK        = "[redacted]"
+
     def initialize(logdev = $stdout, *args, **kwargs)
       super
     end
@@ -53,10 +62,19 @@ module Rail0
         end
 
       parts = ["[rail0]#{flag}#{attempt_part} #{entry.method}#{status_part} #{entry.url} #{entry.duration_ms.round}ms"]
-      parts << "-> #{entry.request_body.inspect}" if entry.request_body
-      parts << "<- #{entry.response_body.inspect}" if entry.response_body
-      parts << "! #{entry.error}"                  if entry.error
+      parts << "-> #{masked(entry.request_body).inspect}" if entry.request_body
+      parts << "<- #{masked(entry.response_body).inspect}" if entry.response_body
+      parts << "! #{entry.error}" if entry.error
       parts.join(" ")
+    end
+
+    # A masked copy: the entry's own body goes on to the caller.
+    def masked(value)
+      case value
+      when Hash  then value.to_h { |k, v| [k, MASKED_KEYS.include?(k.to_s.downcase) ? MASK : masked(v)] }
+      when Array then value.map { |v| masked(v) }
+      else value
+      end
     end
   end
 

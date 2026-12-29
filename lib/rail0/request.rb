@@ -1,19 +1,21 @@
 # frozen_string_literal: true
 
 require "net/http"
-require "json"
 require "uri"
 require "forwardable"
 require_relative "api_error"
 require_relative "backoff"
 require_relative "default_logger"
+require_relative "response_body"
+require_relative "unexpected_response_error"
 
 module Rail0
   # @!visibility private
   # Executes one logical call against the gateway: builds the URL, retries on
   # network errors per the client's max_retries/retry_delay, translates non-2xx
-  # responses into Rail0::ApiError, parses the body (including the paginated
-  # {data, meta} envelope), and logs every attempt. One instance per call.
+  # responses into Rail0::ApiError, checks that a 2xx body is what the call expects
+  # (Rail0::UnexpectedResponseError otherwise), wraps the paginated {data, meta}
+  # envelope, and logs every attempt. One instance per call.
   class Request
     extend Forwardable
 
@@ -27,47 +29,77 @@ module Rail0
               put: Net::HTTP::Put, patch: Net::HTTP::Patch,
               delete: Net::HTTP::Delete }.freeze
 
-    def_delegators :client, :base_url, :headers, :timeout, :logger, :max_retries, :retry_delay,
+    def_delegators :client, :base_url, :timeout, :logger, :max_retries, :retry_delay,
                    :retry_on_429, :retry_after_cap
 
-    attr_reader :client, :method, :path, :body, :paginated, :extra_headers
+    attr_reader :client, :method, :path, :body, :paginated, :extra_headers,
+                :expect, :key, :anonymous, :single_attempt
 
-    def initialize(client:, method:, path:, body:, paginated:, extra_headers:)
+    # @param expect [Symbol] what a success carries (see ResponseBody.read).
+    # @param key [Symbol, nil] a field its object must have.
+    # @param anonymous [Boolean] send no Authorization, whatever the client holds.
+    # @param single_attempt [Boolean] never retry: the caller has a loop of its own.
+    def initialize(client:, method:, path:, body: nil, paginated: false, extra_headers: {},
+                   expect: :object, key: nil, anonymous: false, single_attempt: false)
       @client        = client
       @method        = method
       @path          = path
       @body          = body
       @paginated     = paginated
       @extra_headers = extra_headers
+      @expect        = paginated ? :array : expect
+      @key           = key
+      @anonymous     = anonymous
+      @single_attempt = single_attempt
       freeze
+    end
+
+    # The body and the headers may hold a token or a signature.
+    def inspect
+      "#<#{self.class.name} #{method.to_s.upcase} #{path}>"
     end
 
     def call
       url = "#{base_url}#{path}"
       response, duration_ms, attempt = with_retries(url) { perform(url) }
 
-      unless response.is_a?(Net::HTTPSuccess)
-        error_body = parse_error_body(response)
-        api_error  = ApiError.new(response.code.to_i, error_code(error_body),
-                                  error_message(error_body, response), title: error_body[:title],
-                                                                       retry_after: retry_after_seconds(response))
-        logger.call(LogEntry.new(
-                      method: method.to_s.upcase, url: url, duration_ms: duration_ms, attempt: attempt,
-                      request_body: body, status: response.code.to_i, response_body: error_body, error: api_error
-                    ))
-        raise api_error
-      end
+      attempted = { url: url, duration_ms: duration_ms, attempt: attempt, status: response.code.to_i }
+      raise_api_error(response, attempted) unless response.is_a?(Net::HTTPSuccess)
 
-      body_data = parse_body(response)
-      result    = paginated ? { data: body_data, meta: page_meta(response) } : body_data
-      logger.call(LogEntry.new(
-                    method: method.to_s.upcase, url: url, duration_ms: duration_ms, attempt: attempt,
-                    request_body: body, status: response.code.to_i, response_body: result
-                  ))
+      data   = read_success(response, attempted)
+      result = paginated ? { data: data, meta: page_meta(response) } : data
+      log(**attempted, response_body: result)
       result
     end
 
     private
+
+    def raise_api_error(response, attempted)
+      error_body = ResponseBody.read_error(response.body)
+      fields     = error_body.is_a?(Hash) ? error_body : {}
+      error      = ApiError.new(response.code.to_i, error_code(fields), error_message(fields, response),
+                                title: fields[:title], retry_after: retry_after_seconds(response), body: error_body)
+      log(**attempted, response_body: error_body, error: error)
+      raise error
+    end
+
+    def read_success(response, attempted)
+      ResponseBody.read(response.body, expect: expect, key: key)
+    rescue ResponseBody::Mismatch => e
+      error = UnexpectedResponseError.new(status: response.code.to_i, http_method: method, path: path,
+                                          reason: e.message)
+      log(**attempted, error: error)
+      raise error, cause: nil
+    end
+
+    # One attempt, to the caller's logger. What a logger raises is dropped: by now the
+    # gateway may have accepted a write, and failing here would make a payout that was
+    # sent look like one to send again.
+    def log(**fields)
+      logger.call(LogEntry.new(method: method.to_s.upcase, request_body: body, **fields))
+    rescue StandardError
+      nil
+    end
 
     # One loop for the two things worth retrying, which fail in different ways: a network
     # error raises, a rate limit comes back as a perfectly good 429 response.
@@ -90,11 +122,8 @@ module Rail0
         rescue *ERRORS => e
           # Only a read is asked again: a write that got no answer, or lost it, may have been
           # carried out all the same, and repeating it can do the work twice.
-          will_retry = method == :get && attempt <= max_retries
-          logger.call(LogEntry.new(
-                        method: method.to_s.upcase, url: url, duration_ms: elapsed_ms(start),
-                        attempt: attempt, request_body: body, error: e, will_retry: will_retry
-                      ))
+          will_retry = method == :get && !single_attempt && attempt <= max_retries
+          log(url: url, duration_ms: elapsed_ms(start), attempt: attempt, error: e, will_retry: will_retry)
           raise unless will_retry
 
           attempt += 1
@@ -108,11 +137,8 @@ module Rail0
           retry_after: response["retry-after"], attempt: attempt,
           base: retry_delay, cap: retry_after_cap
         )
-        logger.call(LogEntry.new(
-                      method: method.to_s.upcase, url: url, duration_ms: elapsed_ms(start), attempt: attempt,
-                      request_body: body, status: response.code.to_i,
-                      response_body: parse_error_body(response), will_retry: true
-                    ))
+        log(url: url, duration_ms: elapsed_ms(start), attempt: attempt, status: response.code.to_i,
+            response_body: ResponseBody.read_error(response.body), will_retry: true)
         attempt += 1
         sleep(delay)
       end
@@ -125,24 +151,17 @@ module Rail0
     # flags would make retry_on_429 a silent no-op. One retry is the floor when the
     # caller asked for the behaviour at all.
     def retry_throttled?(response, attempt)
-      return false unless retry_on_429 && response.code.to_i == 429
+      return false unless retry_on_429 && !single_attempt && response.code.to_i == 429
 
       attempt <= [max_retries, 1].max
     end
 
     # @return [Integer, nil] the Retry-After header as whole seconds, when it is a
-    #   positive number. HTTP-date form is not parsed: the gateway never sends one, and
+    #   positive number of a day at most (see Backoff.positive_number). HTTP-date form is not parsed: the gateway never sends one, and
     #   guessing at a date would be worse than admitting we have no instruction.
     def retry_after_seconds(response)
       seconds = Backoff.positive_number(response["retry-after"])
       seconds&.round
-    end
-
-    def parse_body(response)
-      raw = response.body
-      return nil if raw.nil? || raw.strip.empty?
-
-      JSON.parse(raw, symbolize_names: true)
     end
 
     def page_meta(response)
@@ -210,7 +229,7 @@ module Rail0
       uri = URI.parse(url)
       req_class = TYPES.fetch(method, Net::HTTP::Post)
       req = req_class.new(uri.request_uri)
-      headers.merge(extra_headers).each { |k, v| req[k] = v }
+      client.headers(anonymous: anonymous).merge(extra_headers).each { |k, v| req[k] = v }
       req.body = body.to_json if body && %i[post put patch].include?(method)
 
       response = connection(uri).request(req) do |res|
@@ -235,23 +254,20 @@ module Rail0
       response
     end
 
-    def parse_error_body(response)
-      JSON.parse(response.body, symbolize_names: true)
-    rescue JSON::ParserError, TypeError
-      {}
-    end
-
     # The gateway answers exactly code/title/detail, having DELETED the older aliases
     # rather than dual-sending them (#252) — `status` (the wider family), `message`
     # (equal to detail) and Grape's `error`. The chains that read them could only ever
     # find absent keys, so each collapses to the one field there is. The bare HTTP status
     # stays as the last resort for a body with no text at all.
-    def error_code(body)
-      body[:code]
+    #
+    # An answer with no code is not the gateway's (a proxy's page, a JSON string or list):
+    # it still has a status worth raising, under a code that says so.
+    def error_code(fields)
+      fields[:code].is_a?(String) ? fields[:code] : ApiError::UNKNOWN_ERROR
     end
 
-    def error_message(body, response = nil)
-      body[:detail] || (response && "HTTP #{response.code}")
+    def error_message(fields, response)
+      fields[:detail].is_a?(String) ? fields[:detail] : "HTTP #{response.code}"
     end
 
     def elapsed_ms(start)

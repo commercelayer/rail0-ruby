@@ -48,7 +48,7 @@ module Rail0
       # Fetch a single-use SIWE nonce from the API (POST /auth/nonces).
       # @return [Hash] { nonce:, expires_at: }
       def nonce
-        http.post("/auth/nonces", {})
+        http.post("/auth/nonces", {}, key: :nonce)
       end
 
       # Submit a pre-built SIWE message and its signature, returning a JWT.
@@ -61,7 +61,7 @@ module Rail0
       # normalized here to a boolean so a standard login reads false rather than nil.
       # Visibility only — every gated route re-checks the grant per request.
       def verify(message:, signature:)
-        session = http.post("/auth", { message: message, signature: signature })
+        session = http.post("/auth", { message: message, signature: signature }, key: :token)
         session.merge(admin: session[:admin] == true)
       end
 

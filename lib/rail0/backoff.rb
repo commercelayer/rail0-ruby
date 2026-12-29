@@ -56,10 +56,14 @@ module Rail0
       end
     end
 
-    # @return [Float, nil] the value when it is a positive number, else nil.
+    # Longest Retry-After taken as an instruction. The gateway's window is a minute: more
+    # than a day, or an overflow to Infinity ("1e999"), is noise from something in between.
+    MAX_RETRY_AFTER = 86_400
+
+    # @return [Float, nil] the value when it is a positive number up to {MAX_RETRY_AFTER}, else nil.
     def positive_number(value)
       number = Float(value, exception: false)
-      number&.positive? ? number : nil
+      number if number&.positive? && number <= MAX_RETRY_AFTER
     end
   end
 end

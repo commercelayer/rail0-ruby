@@ -26,7 +26,7 @@ module Rail0
       @static_headers  = { "Content-Type" => "application/json" }.merge(headers)
       @token           = token
       @timeout         = timeout
-      @logger          = logger || NULL_LOGGER
+      @logger          = checked_logger(logger)
       @max_retries     = max_retries
       @retry_delay     = retry_delay
       @retry_on_429    = retry_on_429
@@ -46,7 +46,11 @@ module Rail0
     # still wins so nothing existing changes. (#11)
     #
     # The object stays frozen: what varies is the proc's answer, not this object.
-    def headers
+    #
+    # `anonymous` drops the Authorization, from either source: the sign-up routes read one
+    # as an operator's, so a merchant's session there would change the question asked.
+    def headers(anonymous: false)
+      return @static_headers.reject { |k, _| k.to_s.casecmp?("Authorization") } if anonymous
       return @static_headers if @token.nil? || @static_headers.key?("Authorization")
 
       resolved = @token.respond_to?(:call) ? @token.call : @token
@@ -55,8 +59,18 @@ module Rail0
       @static_headers.merge("Authorization" => "Bearer #{resolved}")
     end
 
-    def get(path)
-      request(:get, path)
+    # Shows no token and no header value: an error tracker that captures local variables
+    # prints the client (every resource holds this object) as a matter of course.
+    def inspect
+      "#<#{self.class.name} base_url=#{base_url.inspect}>"
+    end
+
+    # @param expect [Symbol] :object (the default) or :array, for a list without paging.
+    # @param key [Symbol, nil] a field the gateway always sends on this route. A 2xx that is
+    #   not that raises Rail0::UnexpectedResponseError.
+    # @param single_attempt [Boolean] never retry (the wait helpers have their own loop).
+    def get(path, expect: :object, key: nil, single_attempt: false)
+      request(:get, path, expect: expect, key: key, single_attempt: single_attempt)
     end
 
     # GET a paginated collection endpoint. The gateway returns a bare JSON array
@@ -67,34 +81,44 @@ module Rail0
     # @return [Hash] { data: Array<Hash>, meta: { page:, per_page:, total:, total_pages:, links:,
     #   next_cursor: } } — next_cursor is set only on a cursor-paged list with a next page.
     def get_list(path)
-      request(:get, path, nil, paginated: true)
+      request(:get, path, paginated: true)
     end
 
     # @param headers [Hash] extra headers merged over the client defaults for this
     #   request only (e.g. { "Idempotency-Key" => "..." }).
-    def post(path, body = nil, headers: {})
-      request(:post, path, body, headers: headers)
+    # @param key [Symbol, nil] as on {get}.
+    # @param anonymous [Boolean] send no Authorization, whatever the client holds.
+    def post(path, body = nil, headers: {}, key: nil, anonymous: false)
+      request(:post, path, body: body, extra_headers: headers, key: key, anonymous: anonymous)
     end
 
-    def put(path, body = nil)
-      request(:put, path, body)
+    def put(path, body = nil, key: nil)
+      request(:put, path, body: body, key: key)
     end
 
-    def patch(path, body = nil)
-      request(:patch, path, body)
+    def patch(path, body = nil, key: nil)
+      request(:patch, path, body: body, key: key)
     end
 
-    def delete(path)
-      request(:delete, path)
+    # @param expect [Symbol] :nothing (a 204, the default) or :object.
+    def delete(path, expect: :nothing, key: nil)
+      request(:delete, path, expect: expect, key: key)
     end
 
     private
 
-    def request(method, path, body = nil, paginated: false, headers: {})
-      Request.new(
-        client: self, method: method, path: path, body: body,
-        paginated: paginated, extra_headers: headers
-      ).call
+    def request(method, path, **options)
+      Request.new(client: self, method: method, path: path, **options).call
+    end
+
+    # A plain Logger has no #call. Refused here: found out at the first entry, it would be
+    # a log that stays empty without saying why.
+    def checked_logger(logger)
+      return NULL_LOGGER if logger.nil?
+      return logger if logger.respond_to?(:call)
+
+      raise ArgumentError, "logger must respond to #call(entry), got #{logger.class}: pass Rail0::DEFAULT_LOGGER, " \
+                           "a Rail0::DefaultLogger, or a callable such as ->(entry) { my_logger.debug(entry.url) }"
     end
   end
 end

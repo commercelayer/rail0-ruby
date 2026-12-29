@@ -45,7 +45,7 @@ module Rail0
       #   own choice, or the default set; [] = no mail); `email_notification_options` says
       #   whether the set is `custom`, the `default` set and the `available` topics.
       def get(account_id)
-        http.get("/accounts/#{segment(account_id)}")
+        http.get("/accounts/#{segment(account_id)}", key: :id)
       end
 
       # Update the account's own profile (PATCH /accounts/:account_id).
@@ -99,7 +99,7 @@ module Rail0
                 "at least one of name, email, priority_tip, a payment window or email_notifications is required"
         end
 
-        http.patch("/accounts/#{segment(account_id)}", body)
+        http.patch("/accounts/#{segment(account_id)}", body, key: :id)
       end
 
       private

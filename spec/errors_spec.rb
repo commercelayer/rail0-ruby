@@ -38,7 +38,7 @@ RSpec.describe "error surface" do
   # This used to assert the OPPOSITE: that an older gateway's `status`/`error`/`message`
   # still surfaced. Those keys were deleted from the wire rather than dual-sent (#252),
   # so what matters now is that a body carrying only them yields nothing pretending to be
-  # a code — a silent "" would be branched on as if it were a real condition.
+  # one of the gateway's codes: it is `unknown_error`, like any answer without a code.
   it "does not invent a code from the deleted alias fields" do
     stub_error(422, { status: "invalid_state", error: "not_capturable", message: "no capturable balance" })
 
@@ -48,7 +48,7 @@ RSpec.describe "error surface" do
       e
     end
 
-    expect(error.error).to be_nil
+    expect(error.error).to eq("unknown_error")
     expect(error.detail).to eq("HTTP 422")
     expect(error.title).to be_nil
   end

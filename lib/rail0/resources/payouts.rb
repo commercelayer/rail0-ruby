@@ -94,14 +94,14 @@ module Rail0
       def prepare(destination_id:, purpose: nil, amount: nil, keep_refund_reserve: nil, keep_gas_reserve: nil)
         body = { destination_id: destination_id, purpose: purpose, amount: amount,
                  keep_refund_reserve: keep_refund_reserve, keep_gas_reserve: keep_gas_reserve }.compact
-        http.post("/payouts/prepare", body)
+        http.post("/payouts/prepare", body, key: :id)
       end
 
       # Read one payout.
       # @param id [String] Payout uuid.
       # @return [Hash]
       def get(id)
-        http.get("/payouts/#{segment(id)}")
+        http.get("/payouts/#{segment(id)}", key: :id)
       end
 
       # The payout's audit trail, newest first.
@@ -120,7 +120,7 @@ module Rail0
       # @param params [Hash] { signed_transaction: "0x…" }.
       # @return [Hash] The payout.
       def submit(id, params)
-        http.post("/payouts/#{segment(id)}/submit", params)
+        http.post("/payouts/#{segment(id)}/submit", params, key: :id)
       end
 
       # Verify, sign and submit a prepared payout in one call.
@@ -159,7 +159,7 @@ module Rail0
       # @param id [String] Payout uuid.
       # @return [Hash] The payout.
       def resend(id)
-        http.post("/payouts/#{segment(id)}/resend")
+        http.post("/payouts/#{segment(id)}/resend", key: :id)
       end
 
       # Cancel an UNSIGNED pending payout: it becomes +failed+ with +error_code+ "cancelled"
@@ -168,7 +168,7 @@ module Rail0
       # @param id [String] Payout uuid.
       # @return [Hash] The payout.
       def cancel(id)
-        http.post("/payouts/#{segment(id)}/cancel")
+        http.post("/payouts/#{segment(id)}/cancel", key: :id)
       end
 
       # Report a transfer the wallet broadcast itself, by hash (POST /payouts/{id}/submitted,
@@ -179,7 +179,7 @@ module Rail0
       # @param params [Hash] { transaction_hash: "0x…" }.
       # @return [Hash] The payout, now +submitted+.
       def submit_by_hash(id, params)
-        http.post("/payouts/#{segment(id)}/submitted", params)
+        http.post("/payouts/#{segment(id)}/submitted", params, key: :id)
       end
     end
   end

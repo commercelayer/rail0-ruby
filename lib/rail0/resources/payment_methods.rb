@@ -33,7 +33,7 @@ module Rail0
       # pay the wallet's +address+ on the holding's token +chain_id+ / +address+.
       # @return [Array<Hash>] wallets, each with nested active tokens.
       def list(account_id: nil, address: nil)
-        http.get("/payment_methods#{build_query(account_id: account_id, address: address)}")
+        http.get("/payment_methods#{build_query(account_id: account_id, address: address)}", expect: :array)
       end
     end
   end

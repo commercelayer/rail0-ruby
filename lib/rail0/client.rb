@@ -67,7 +67,10 @@ module Rail0
     #   (e.g. +token: -> { current_jwt }+) so one shared client survives a token
     #   refresh. An explicit Authorization in +headers+ takes precedence.
     # @param timeout [Numeric] Timeout in seconds. Default: 30.
-    # @param logger [#call, nil] Optional logger. Pass Rail0::DEFAULT_LOGGER for built-in output.
+    # @param logger [#call, nil] Optional logger, called with a Rail0::LogEntry per attempt.
+    #   Pass Rail0::DEFAULT_LOGGER for built-in output, which masks secrets; a callable of your
+    #   own gets the raw bodies. A plain Logger has no #call and raises ArgumentError. What a
+    #   logger raises never changes the outcome of a request.
     # @param max_retries [Integer] Extra attempts after a network failure. Default: 0.
     # @param retry_delay [Numeric] Base delay in seconds between retries (exponential backoff). Default: 0.2.
     # @param retry_on_429 [Boolean] Retry a rate-limited request, waiting the gateway's
