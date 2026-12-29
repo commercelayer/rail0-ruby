@@ -78,9 +78,12 @@ payment = client.payments.create(
 rail0_id = payment[:rail0_id]
 
 # 2. Payer signs the EIP-3009 payload off-chain and deposits the signature.
-#    payment: is what the authorization is CHECKED against before the key signs it
-#    (see "What sign_signing_payload verifies").
-sig = Rail0::Signing.sign_signing_payload(payment[:signing_payload], BUYER_PRIVATE_KEY, payment: payment)
+#    payment: and amount: are what the authorization is CHECKED against before the key
+#    signs it (see "What sign_signing_payload verifies"). Pass YOUR chain, token and amount,
+#    not the ones the response repeats.
+terms = payment.merge(chain_id: 84532, token: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913")
+sig   = Rail0::Signing.sign_signing_payload(payment[:signing_payload], BUYER_PRIVATE_KEY,
+                                            payment: terms, amount: "50.00")
 client.payments.sign(rail0_id, { signature: sig.to_hex })
 
 # 3. Payee prepares + broadcasts the on-chain authorize tx (signs it locally).
@@ -92,12 +95,9 @@ raw     = Rail0::Signing.sign_transaction(prep[:unsigned_transaction], MERCHANT_
                                           payment: payment, operation: "authorize")
 client.payments.authorize(rail0_id, { signed_transaction: raw })   # HTTP 202 (async)
 
-# 4. Poll until the authorization confirms.
-loop do
-  state = client.payments.get(rail0_id)
-  break if state[:status] == "authorized"
-  sleep 2
-end
+# 4. Wait until nothing is in flight, then read the outcome: settled is not success.
+state = client.payments.wait_until_settled(rail0_id)
+raise "authorize failed: #{state[:last_error_code]}" unless state[:status] == "authorized"
 
 # 5. Payee captures the escrowed funds (partial capture is supported).
 cap = client.payments.capture_prepare(rail0_id, "50.00")
@@ -306,6 +306,28 @@ token too, so it cannot be used to probe which tokens are live; the error to han
 `503 token_store_unavailable` (`Rail0::ApiError`), which means the token is still valid —
 retry.
 
+### Sign-up
+
+```ruby
+client.auth.signup(name: "Acme", email: "ops@acme.test", address: "0xMerchantWallet…")
+# => { status: "check_your_email" }   the same whether or not the email has an account
+
+# The emailed link carries a token. The wallet named above claims the account with it:
+session = client.auth.claim_with_key(token: link_token, private_key: MERCHANT_PRIVATE_KEY,
+                                     domain: "api.rail0.xyz", terms_version: "2026-12")
+authed  = Rail0::Client.new(base_url: GATEWAY, token: session[:token])
+```
+
+`claim_with_key` does what `login` does (nonce, SIWE message, signature) with the statement
+`"Claim this RAIL0 merchant account with this wallet"`; when the wallet signs elsewhere, build
+the message yourself and call `claim(token:, message:, signature:, terms_version:)`. Both
+return a session, which the client does not keep, as after `login`. `terms_version` is the
+version of the terms the merchant accepted.
+
+The wallet is the one in the request: another one cannot claim the link. Both calls are sent
+without an `Authorization` header, even by a client that has one. Where the gateway has
+sign-up switched off, `signup` is a 404.
+
 ## Catalog (public)
 
 ```ruby
@@ -365,19 +387,30 @@ while page[:meta][:links][:next]
 end
 ```
 
-`payments.list` and `payouts.list` also page by **cursor**: pass `after:` (omit it on the
-first page) and follow `meta[:next_cursor]` until it is `nil`. It walks newest first at a
-constant cost per page and carries no total (`total` reads 0); `page:` or a sort other than
-`-created_at` beside `after:` is 422 `invalid_cursor`. `next_cursor` comes from the
-`x-next-cursor` header, or the Link `next`'s `after` when the header is missing, and is
-`nil` on offset pages.
+To read every row, `list_all` walks the pages for you. It exists on `payments`, `payouts` and
+`events`, takes the filters of `list`, and returns an `Enumerator` when no block is given;
+pages are fetched as they are reached:
 
 ```ruby
-cursor = nil
-loop do
+client.payouts.list_all(status: "failed").each { |payout| puts payout[:id] }
+client.payments.list_all.first(10)        # stops after the first page
+client.events.list_all(after: last_id).each { |event| handle(event) }   # until caught up
+```
+
+It pages by **cursor**, which `payments.list` and `payouts.list` also take directly: pass
+`after: ""` for the first page and follow `meta[:next_cursor]` until it is `nil`. Without
+`after:` the gateway pages by number and sends no cursor. The walk is newest first, at a
+constant cost per page, and carries no total (`total` reads 0); `page:` or a sort other than
+`-created_at` beside `after:` is 422 `invalid_cursor` (`list_all` raises `ArgumentError` on
+`page:`). `next_cursor` comes from the `x-next-cursor` header, or the Link `next`'s `after`
+when the header is missing.
+
+```ruby
+cursor = ""
+while cursor
   page = client.payouts.list(per_page: 100, after: cursor)
   page[:data].each { |payout| puts payout[:id] }
-  break unless (cursor = page[:meta][:next_cursor])
+  cursor = page[:meta][:next_cursor]
 end
 ```
 
@@ -575,6 +608,20 @@ count, nor do `confirmed`/`failed` rows. While it is true the balances are about
 disable further actions on the payment. It comes on list rows too, which embed no
 transactions, so a bulk action can skip busy rows without a `get(id)` each.
 
+### Waiting for an operation to settle
+
+```ruby
+payment = client.payments.wait_until_settled(rail0_id)                  # until in_flight is false
+payout  = client.payouts.wait_until_settled(id, timeout: 600, interval: 5)  # until confirmed or failed
+```
+
+Both read at once, then every `interval` seconds (default 3) for at most `timeout` (default
+300), and return the last record. **Settled is not success**: read `status` and
+`last_error_code` on a payment, `status` and `error_code` on a payout. A read that fails for
+the network, a 429 (its `Retry-After` is honored) or a 5xx is tried again; any other error is
+raised at once. At the deadline they raise `Rail0::WaitTimeoutError`, with the `id` and the
+`last` record read: the operation may still complete.
+
 ### Refund (two-phase EIP-3009)
 
 ```ruby
@@ -732,22 +779,25 @@ it to confirm on-chain, check that the venue **credited** it, then confirm:
 
 ```ruby
 proof = client.payouts.prepare(destination_id: dest[:id], purpose: "proof")
-client.payouts.sign_and_submit(proof, MERCHANT_PRIVATE_KEY, destination: dest)
-# … poll client.payouts.get(proof[:id]) until status == "confirmed", check the venue …
+# amount: is the proof you expect: one base unit, or the destination's minimum when higher.
+client.payouts.sign_and_submit(proof, MERCHANT_PRIVATE_KEY,
+                               destination: dest, amount: "0.000001", decimals: 6)
+client.payouts.wait_until_settled(proof[:id])              # status "confirmed"? then check the venue
 client.payout_destinations.confirm(dest[:id])              # => status "verified"
 ```
 
 ### 3. Pay out: prepare → verify → sign → submit
 
-`amount` is a **human decimal** or `"all"` (the balance minus what is kept back, below). A payout
+`amount` is a **human decimal** (a String, or a `BigDecimal`, sent as a plain decimal) or
+`"all"` (the balance minus what is kept back, below). A payout
 below the destination's `min_amount` is refused 422 `payout_below_minimum`.
 
 ```ruby
 payout = client.payouts.prepare(destination_id: dest[:id], amount: "250.00")
 client.payouts.sign_and_submit(payout, MERCHANT_PRIVATE_KEY,
                                destination: dest, amount: "250.00", decimals: 6)
-# 202, now "submitted"; poll client.payouts.get(payout[:id]) (or the payouts.confirmed /
-# payouts.failed webhooks) until it settles
+# 202, now "submitted"; client.payouts.wait_until_settled(payout[:id]), or the
+# payouts.confirmed / payouts.failed webhooks, tell when it settles
 ```
 
 `sign_and_submit` is `Rail0::Signing.sign_payout` + `payouts.submit`. Before the key touches
@@ -781,7 +831,7 @@ One pending payout per destination: preparing again replaces it while it is unsi
 a signed transaction is stored, it may still be mined, so it cannot be re-prepared or
 cancelled (409 `payout_already_signed`): `resend` it and let it settle.
 
-A runnable end-to-end flow (register → proof → confirm → payout → poll) is in
+A runnable end-to-end flow (register → proof → confirm → payout → wait) is in
 [`examples/06_payouts.rb`](examples/06_payouts.rb).
 
 ### Minimum, reserves, disable and delete
@@ -1124,21 +1174,39 @@ Requires the `eth` gem. No private key ever leaves your process.
 | `sign_signing_payload(signing_payload, signer, payment:, amount: nil)` | Verify the EIP-3009 payload from a create/refund response against the payment, then sign it verbatim — the recommended path, and the only one that follows the gateway across contract versions |
 | `sign_payload(signer, signing_payload, payment: nil, amount: nil)` | The same signer; with `payment:` it is `sign_signing_payload`, without it signs blindly (**deprecated**) |
 | `Rail0::PayloadVerify.verify(signing_payload, payment:, signer:, amount: nil)` | The payload pre-sign check on its own — run it before handing the payload to a browser wallet |
-| `sign_transaction(unsigned_transaction, key, payment:, operation:, amount: nil)` | Verify a prepare step's unsigned EIP-1559 transaction against the payment, then sign it; returns the 0x raw tx. Without `payment:` it signs blindly (**deprecated**) |
-| `Rail0::TxVerify.verify(unsigned_transaction, payment:, operation:, amount: nil, signer: nil)` | The pre-sign check on its own — for a signer that is not a local key |
-| `sign_payout(payout, key, destination: nil, amount: nil, decimals: nil)` | Verify a prepared payout's ERC-20 transfer (see [Payouts](#payouts-jwt)), then sign it; returns the 0x raw tx. No blind form |
-| `Rail0::PayoutVerify.verify(unsigned_transaction, payout:, destination: nil, amount: nil, decimals: nil, signer: nil)` | The payout pre-sign check on its own — for a wallet that broadcasts itself |
+| `sign_transaction(unsigned_transaction, key, payment:, operation:, amount: nil, max_fee_wei: nil)` | Verify a prepare step's unsigned EIP-1559 transaction against the payment, then sign it; returns the 0x raw tx. Without `payment:` it signs blindly (**deprecated**) |
+| `Rail0::TxVerify.verify(unsigned_transaction, payment:, operation:, amount: nil, signer: nil, max_fee_wei: nil)` | The pre-sign check on its own — for a signer that is not a local key |
+| `sign_payout(payout, key, destination: nil, amount: nil, decimals: nil, max_fee_wei: nil)` | Verify a prepared payout's ERC-20 transfer (see [Payouts](#payouts-jwt)), then sign it; returns the 0x raw tx. No blind form |
+| `Rail0::PayoutVerify.verify(unsigned_transaction, payout:, destination: nil, amount: nil, decimals: nil, signer: nil, max_fee_wei: nil)` | The payout pre-sign check on its own — for a wallet that broadcasts itself |
 | `sign_transfer_with_authorization(signer, domain, params)` | Raw EIP-3009 `TransferWithAuthorization` signer, for talking to a token directly |
 
 ```ruby
 require "rail0/signing"
 payment = client.payments.create(chain_id: 84532, mode: "authorize", amount: "50.00", token: TOKEN,
                                  payer: BUYER, payee: MERCHANT)
-sig = Rail0::Signing.sign_signing_payload(payment[:signing_payload], BUYER_PRIVATE_KEY, payment: payment)
+sig = Rail0::Signing.sign_signing_payload(payment[:signing_payload], BUYER_PRIVATE_KEY,
+                                          payment: payment.merge(chain_id: 84532, token: TOKEN), amount: "50.00")
 client.payments.sign(payment[:rail0_id], { signature: sig.to_hex })
 # A hostile payload — another `to`, a larger `value`, another token — raises instead:
 #   Rail0::TxVerify::RefusedSignature: refusing to sign: the authorization is for
 #   999999999999 base units but you asked for 50000000
+```
+
+**Pass `amount:` every time.** Without it the authorization is compared only with the amount
+in the payment, which the same gateway sent, so a wrong one passes. Signing a payload, or a
+proof payout, without it gives a `:deprecated` warning, once per process (Ruby hides that
+category unless `Warning[:deprecated] = true` or `-W:deprecated`).
+
+**Limit the network fee with `max_fee_wei:`.** `sign_transaction`, `sign_payout` and
+`payouts.sign_and_submit` then refuse a transaction whose `gas_limit` × `max_fee_per_gas`,
+the most it can cost, is above it, or cannot be read. The unit is the smallest of the chain's
+native currency: on Arc that is USDC with **18** decimals (not the token's 6), so 0.05 USDC
+is `50000000000000000`. Without it nothing limits the fee.
+
+```ruby
+raw = Rail0::Signing.sign_transaction(prep[:unsigned_transaction], MERCHANT_PRIVATE_KEY,
+                                      payment: payment, operation: "authorize",
+                                      max_fee_wei: 50_000_000_000_000_000)
 ```
 
 **The gateway builds the payload; you sign it verbatim.** `sign_signing_payload` takes the
@@ -1166,7 +1234,7 @@ class KmsSigner
   def address = KMS_KEY_ADDRESS  # what message.from is checked against
 end
 
-sig = Rail0::Signing.sign_signing_payload(payment[:signing_payload], KmsSigner.new, payment: payment)
+sig = Rail0::Signing.sign_signing_payload(payment[:signing_payload], KmsSigner.new, payment: payment, amount: "50.00")
 ```
 
 The checked form needs the signer's address to compare with the authorization's `from`,
@@ -1198,6 +1266,15 @@ client = Rail0::Client.new(
 )
 ```
 
+`Rail0::DefaultLogger` prints the bodies with `[redacted]` in place of every `token`,
+`shared_secret`, `signature`, `signed_transaction`, `message`, `private_key` and
+`authorization`, at any depth (a payment's `token`, an address, is masked too). **Your own
+logger gets the bodies as they are**, session tokens and signatures included: mask them
+before writing them anywhere.
+
+A logger must respond to `#call`: a plain `Logger` raises `ArgumentError` when the client is
+built. Whatever a logger raises later is dropped, and the request goes on.
+
 ## Error handling
 
 Non-2xx responses raise `Rail0::ApiError`, carrying the gateway's code/title/detail
@@ -1212,11 +1289,18 @@ rescue Rail0::ApiError => e
   e.title   # "Not enough balance" — a heading
   e.detail  # a sentence you can show a user verbatim (also e.message)
   e.hint    # this SDK's own extra advice, nil when it has none
+  e.body    # the whole parsed error body, for the extras some codes carry
 end
 ```
 
 **`error` is the only field to branch on.** It is the specific condition, read from the
 gateway's `code`.
+
+An error answer that is not the gateway's (a proxy's HTML page, a body with no `code`) is an
+`ApiError` too, with its status and the code `unknown_error`.
+
+`body` is there for the extras: `payout_id` with `payout_in_progress`, for one. It is as
+received, with nothing masked, and `nil` when it was not JSON.
 
 `title` and `detail` come from the gateway's error catalogue, so the same condition always
 reads the same way whichever endpoint surfaced it; `detail` is written to be shown to a
@@ -1236,6 +1320,16 @@ RAIL0 itself:
 
 A failed transaction carries the same triple as `error_code`, `error_title` and
 `error_detail`, whether it reverted on-chain or was refused before broadcast.
+
+### A success that is not what was asked for
+
+A 2xx whose body is not what the call expects raises `Rail0::UnexpectedResponseError`: HTML or
+broken JSON, an object where a list belongs, a payment without its `id`. It carries `status`,
+`http_method` and `path`, and never quotes the body. It is not an `ApiError`, nor the
+`JSON::ParserError` that invalid JSON used to raise, and it is never retried.
+
+On a write **the operation may have been carried out**: read the payment or payout back before
+repeating it.
 
 ### Ids in request paths
 
@@ -1272,7 +1366,7 @@ JWT's subject (300 / 60s). Over budget it answers **429** with `code: "rate_limi
 a `Retry-After`.
 
 `Rail0::ApiError#retry_after` carries that header as whole seconds — nil on every other
-error, and nil when the header is absent or unusable. Read it rather than guessing:
+error, and nil when the header is absent or unusable (not a number, or more than a day). Read it rather than guessing:
 
 ```ruby
 begin
@@ -1319,8 +1413,12 @@ lib/rail0/
   http_client.rb       thin per-verb facade (get/post/put/patch/delete) over Request
   request.rb           Rail0::Request — one HTTP call: retry, pagination, error mapping, logging
   default_logger.rb    Rail0::LogEntry + Rail0::DefaultLogger (Logger subclass) for `logger:`
-  api_error.rb         Rail0::ApiError (code/title/detail + #hint)
+  api_error.rb         Rail0::ApiError (code/title/detail/body + #hint)
+  unexpected_response_error.rb Rail0::UnexpectedResponseError — a 2xx that is not what the call expects
+  wait_timeout_error.rb Rail0::WaitTimeoutError — wait_until_settled reached its deadline
+  response_body.rb     parses a body and checks its shape
   error_hints.rb       Rail0.describe_error — per-code next steps, shared with the other SDKs
+  amount.rb            BigDecimal amounts as plain decimals
   backoff.rb           Rail0::Backoff — retry delays and 429 jitter
   webhook_signature.rb Rail0::WebhookSignature — delivery verification
   signing.rb           EIP-3009 + EIP-1559 signing (requires 'eth')
@@ -1347,6 +1445,8 @@ lib/rail0/
     payout_destinations.rb payout destinations: register, confirm, update, delete, reserves (JWT)
     payouts.rb         merchant payouts: prepare, sign, submit (JWT)
     query.rb           shared query-string and path-segment helpers
+    settling.rb        the polling loop of wait_until_settled
+    cursor_walk.rb     the page walk of list_all
 ```
 
 ## Development

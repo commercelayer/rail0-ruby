@@ -59,7 +59,10 @@ rail0_id = payment[:rail0_id]
 puts "Payment created: #{rail0_id}"
 
 # ── Step 2 — payer signs the EIP-3009 payload and deposits the signature ──────
-sig = Rail0::Signing.sign_signing_payload(payment[:signing_payload], PAYER_KEY, payment: payment)
+# chain_id, token and amount are the payer's OWN terms, not the ones the response repeats:
+# an authorization for anything else is refused before the key signs it.
+terms = payment.merge(chain_id: token[:chain_id], token: token[:address])
+sig   = Rail0::Signing.sign_signing_payload(payment[:signing_payload], PAYER_KEY, payment: terms, amount: "100.00")
 payer.payments.sign(rail0_id, { signature: sig.to_hex })
 
 # ── Step 3 — payee prepares, signs, and broadcasts the authorize tx ───────────
@@ -70,22 +73,15 @@ prep    = payee.payments.authorize_prepare(rail0_id)
 raw     = Rail0::Signing.sign_transaction(prep[:unsigned_transaction], PAYEE_KEY,
                                           payment: payment, operation: "authorize")
 payee.payments.authorize(rail0_id, { signed_transaction: raw })
-puts "Authorize submitted (202). Polling…"
+puts "Authorize submitted (202). Waiting…"
 
-# ── Step 4 — poll until authorized ────────────────────────────────────────────
-loop do
-  state = payer.payments.get(rail0_id)
-  puts "  status: #{state[:status]}"
-  break if state[:status] == "authorized"
-  # "failed" is not a payment status: a failed attempt leaves the status where it was and
-  # sets last_error_code (cleared again once an operation confirms).
-  raise "failed: #{state[:last_error_code]} — #{state[:last_error_message]}" if state[:last_error_code]
+# ── Step 4 — wait until nothing is in flight ──────────────────────────────────
+# Settled is not success, and "failed" is not a payment status: a failed attempt leaves the
+# status where it was and sets last_error_code (cleared again once an operation confirms).
+state = payer.payments.wait_until_settled(rail0_id)
+raise "failed: #{state[:last_error_code]} — #{state[:last_error_message]}" unless state[:status] == "authorized"
 
-  sleep 2
-end
-
-capturable = payer.payments.get(rail0_id)[:capturable_amount]
-puts "Authorized. capturable_amount: #{capturable}"
+puts "Authorized. capturable_amount: #{state[:capturable_amount]}"
 
 # ── Step 5 — payee captures (partial capture shown: 50 of 100 USDC) ───────────
 cap = payee.payments.capture_prepare(rail0_id, "50.00") # human decimals too
@@ -93,14 +89,9 @@ raw = Rail0::Signing.sign_transaction(cap[:unsigned_transaction], PAYEE_KEY,
                                       payment: payment, operation: "capture", amount: "50.00")
 payee.payments.capture(rail0_id, { signed_transaction: raw })
 
-loop do
-  state = payer.payments.get(rail0_id)
-  puts "  status: #{state[:status]}"
-  break if %w[captured partially_captured].include?(state[:status])
-  raise "capture failed: #{state[:last_error_code]}" if state[:last_error_code]
+state = payer.payments.wait_until_settled(rail0_id)
+raise "capture failed: #{state[:last_error_code]}" unless %w[captured partially_captured].include?(state[:status])
 
-  sleep 2
-end
 puts "Done — payment captured."
 
 # ── Step 6 — inspect the transaction history (paginated) ──────────────────────

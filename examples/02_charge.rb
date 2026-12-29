@@ -59,7 +59,10 @@ rail0_id = payment[:rail0_id]
 puts "Payment created: #{rail0_id}"
 
 # ── Step 2 — payer signs the EIP-3009 payload and deposits the signature ──────
-sig = Rail0::Signing.sign_signing_payload(payment[:signing_payload], PAYER_KEY, payment: payment)
+# chain_id, token and amount are the payer's OWN terms, not the ones the response repeats:
+# an authorization for anything else is refused before the key signs it.
+terms = payment.merge(chain_id: token[:chain_id], token: token[:address])
+sig   = Rail0::Signing.sign_signing_payload(payment[:signing_payload], PAYER_KEY, payment: terms, amount: "25.00")
 payer.payments.sign(rail0_id, { signature: sig.to_hex })
 
 # ── Step 3 — payee prepares, signs, and broadcasts the charge tx ──────────────
@@ -68,17 +71,12 @@ prep    = payee.payments.charge_prepare(rail0_id)
 raw     = Rail0::Signing.sign_transaction(prep[:unsigned_transaction], PAYEE_KEY,
                                           payment: payment, operation: "charge")
 payee.payments.charge(rail0_id, { signed_transaction: raw })
-puts "Charge submitted (202). Polling…"
+puts "Charge submitted (202). Waiting…"
 
-# ── Step 4 — poll until charged ───────────────────────────────────────────────
-loop do
-  state = payer.payments.get(rail0_id)
-  puts "  status: #{state[:status]}"
-  break if state[:status] == "charged"
-  # "failed" is not a payment status: a failed attempt leaves the status where it was and
-  # sets last_error_code (cleared again once an operation confirms).
-  raise "failed: #{state[:last_error_code]} — #{state[:last_error_message]}" if state[:last_error_code]
+# ── Step 4 — wait until nothing is in flight ──────────────────────────────────
+# Settled is not success, and "failed" is not a payment status: a failed attempt leaves the
+# status where it was and sets last_error_code (cleared again once an operation confirms).
+state = payer.payments.wait_until_settled(rail0_id)
+raise "failed: #{state[:last_error_code]} — #{state[:last_error_message]}" unless state[:status] == "charged"
 
-  sleep 2
-end
 puts "Done — payment charged."
