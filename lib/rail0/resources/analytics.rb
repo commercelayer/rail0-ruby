@@ -108,10 +108,16 @@ module Rail0
 
       private
 
+      # A filter that does not exist is refused, as every other list does: dropping it
+      # returned figures for the whole account as if they had been narrowed.
       def only_filters(filters)
-        picked = filters.slice(*FILTERS)
-        picked[:chain_id] = nil if picked[:chain_id] == 0
-        picked
+        unknown = filters.keys - FILTERS
+        unless unknown.empty?
+          raise ArgumentError, "unknown filter#{'s' if unknown.size > 1}: #{unknown.join(', ')} " \
+                               "(accepted: #{FILTERS.join(', ')})"
+        end
+
+        filters[:chain_id] == 0 ? filters.merge(chain_id: nil) : filters
       end
     end
   end

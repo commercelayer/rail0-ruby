@@ -8,7 +8,7 @@ module Rail0
     # The polling loop behind +payments.wait_until_settled+ and +payouts.wait_until_settled+.
     module Settling
       # Failures of a READ that say nothing about the record, so the next read may succeed.
-      TRANSIENT_ERRORS = (Request::ERRORS + [Errno::EHOSTUNREACH, Errno::ENETUNREACH]).freeze
+      TRANSIENT_ERRORS = Request::ERRORS
       private_constant :TRANSIENT_ERRORS
 
       private

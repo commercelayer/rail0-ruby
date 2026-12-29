@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative "../eth_gem"
+
 module Rail0
   module Resources
     # SIWE (Sign-In With Ethereum) authentication.
@@ -280,8 +282,10 @@ module Rail0
         # rubocop:enable Lint/Void
       rescue LoadError => e
         raise e,
-              "client.auth.login requires the 'eth' and 'siwe-rb' gems. " \
-              "Add them to your Gemfile: gem 'eth', '~> 0.5'; gem 'siwe-rb', '~> 0.2'"
+              EthGem.load_error_message(
+                e, "client.auth.login requires the 'eth' and 'siwe-rb' gems. " \
+                   "Add them to your Gemfile: gem 'eth', '~> 0.5'; gem 'siwe-rb', '~> 0.2'"
+              )
       ensure
         $VERBOSE = original_verbose
       end
