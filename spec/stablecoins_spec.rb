@@ -63,6 +63,12 @@ RSpec.describe Rail0::Stablecoins do
     end
   end
 
+  # The entry used to hold an address with no contract behind it.
+  it "carries the USDC deployed on Celo" do
+    expect(Rail0::Stablecoins::REGISTRY.fetch("celo").tokens.fetch("USDC").address)
+      .to eq("0xcebA9300f2b948710d2653dD7B07f33A8B32118C")
+  end
+
   it "carries Arc, the production chain" do
     arc = Rail0::Stablecoins::REGISTRY.fetch("arc")
     expect(arc.chain_id).to eq(5042)

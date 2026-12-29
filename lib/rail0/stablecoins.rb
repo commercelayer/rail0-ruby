@@ -74,7 +74,7 @@ module Rail0
       "celo" => ChainStablecoins.new(
         chain_id: 42220,
         tokens: {
-          "USDC" => StablecoinInfo.new(address: "0xCeBa9300f2b948710d2De3250B7ad3E4AFB0e50a", decimals: 6,  eip3009: true, eip2612: false),
+          "USDC" => StablecoinInfo.new(address: "0xcebA9300f2b948710d2653dD7B07f33A8B32118C", decimals: 6,  eip3009: true, eip2612: false),
           "cUSD" => StablecoinInfo.new(address: "0x765DE816845861e75A25fCA122bb6898B8B1282a", decimals: 18, eip3009: true, eip2612: false),
           "cEUR" => StablecoinInfo.new(address: "0xD8763CBa276a3738E6DE85b4b3bF5FDed6D6cA73", decimals: 18, eip3009: true, eip2612: false)
         }
