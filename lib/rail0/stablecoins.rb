@@ -74,9 +74,18 @@ module Rail0
       "celo" => ChainStablecoins.new(
         chain_id: 42220,
         tokens: {
-          "USDC" => StablecoinInfo.new(address: "0xcebA9300f2b948710d2De3250b7Ad3e4aFb0e50a", decimals: 6,  eip3009: true, eip2612: false),
+          "USDC" => StablecoinInfo.new(address: "0xCeBa9300f2b948710d2De3250B7ad3E4AFB0e50a", decimals: 6,  eip3009: true, eip2612: false),
           "cUSD" => StablecoinInfo.new(address: "0x765DE816845861e75A25fCA122bb6898B8B1282a", decimals: 18, eip3009: true, eip2612: false),
           "cEUR" => StablecoinInfo.new(address: "0xD8763CBa276a3738E6DE85b4b3bF5FDed6D6cA73", decimals: 18, eip3009: true, eip2612: false)
+        }
+      ),
+      # The production chain. Its gas is paid in USDC, whose native form has 18 decimals; the
+      # token below has 6.
+      "arc" => ChainStablecoins.new(
+        chain_id: 5042,
+        tokens: {
+          "USDC" => StablecoinInfo.new(address: "0x3600000000000000000000000000000000000000", decimals: 6, eip3009: true, eip2612: true),
+          "EURC" => StablecoinInfo.new(address: "0xbEf5f6d51CB62b58e6A8f77868681825C6fe21c1", decimals: 6, eip3009: true, eip2612: true)
         }
       ),
       # ── Testnets ───────────────────────────────────────────────────────────
@@ -120,7 +129,7 @@ module Rail0
     # Returns the registry entry for a chain, or +nil+ if the chain is unknown.
     #
     # Supported chain names: "ethereum", "base", "polygon", "arbitrumOne",
-    # "optimism", "avalanche", "celo", "arc-testnet", "celo-sepolia",
+    # "optimism", "avalanche", "celo", "arc", "arc-testnet", "celo-sepolia",
     # "ethereum-sepolia".
     #
     # @param chain [String]

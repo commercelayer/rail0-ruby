@@ -46,12 +46,31 @@ RSpec.describe Rail0::Stablecoins do
   end
 
   describe "REGISTRY" do
-    it "covers the 7 mainnets and the 3 testnets" do
+    it "covers the 8 mainnets and the 3 testnets" do
       expect(Rail0::Stablecoins::REGISTRY.keys).to match_array(
-        %w[ethereum base polygon arbitrumOne optimism avalanche celo
+        %w[ethereum base polygon arbitrumOne optimism avalanche celo arc
            arc-testnet celo-sepolia ethereum-sepolia]
       )
     end
+  end
+
+  it "writes every address in its EIP-55 checksum" do
+    require "eth"
+    Rail0::Stablecoins::REGISTRY.each do |chain, entry|
+      entry.tokens.each do |symbol, info|
+        expect(info.address).to eq(Eth::Address.new(info.address.downcase).checksummed), "#{chain} #{symbol}"
+      end
+    end
+  end
+
+  it "carries Arc, the production chain" do
+    arc = Rail0::Stablecoins::REGISTRY.fetch("arc")
+    expect(arc.chain_id).to eq(5042)
+    expect(arc.tokens.transform_values(&:address)).to eq(
+      "USDC" => "0x3600000000000000000000000000000000000000",
+      "EURC" => "0xbEf5f6d51CB62b58e6A8f77868681825C6fe21c1"
+    )
+    expect(arc.tokens.values).to all(have_attributes(decimals: 6, eip3009: true))
   end
 
   # Pinned address by address: a wrong entry here is invisible from Ruby — a caller
