@@ -1210,13 +1210,14 @@ proof payout, without it prints a warning on stderr, once per process.
 **Limit the network fee with `max_fee_wei:`.** `sign_transaction`, `sign_payout` and
 `payouts.sign_and_submit` then refuse a transaction whose `gas_limit` × `max_fee_per_gas`,
 the most it can cost, is above it, or cannot be read. The unit is the smallest of the chain's
-native currency: on Arc that is USDC with **18** decimals (not the token's 6), so 0.05 USDC
-is `50000000000000000`. Without it nothing limits the fee.
+native currency: on Arc that is USDC with **18** decimals (not the token's 6), so 0.20 USDC
+is `200000000000000000`. Without it nothing limits the fee. Gas prices move, so leave a margin:
+on Arc Testnet this ceiling has been seen above 0.08 USDC.
 
 ```ruby
 raw = Rail0::Signing.sign_transaction(prep[:unsigned_transaction], MERCHANT_PRIVATE_KEY,
                                       payment: payment, operation: "authorize",
-                                      max_fee_wei: 50_000_000_000_000_000)
+                                      max_fee_wei: 200_000_000_000_000_000)
 ```
 
 **The gateway builds the payload; you sign it verbatim.** `sign_signing_payload` takes the
@@ -1424,7 +1425,7 @@ lib/rail0/
   http_client.rb       thin per-verb facade (get/post/put/patch/delete) over Request
   request.rb           Rail0::Request — one HTTP call: retry, pagination, error mapping, logging
   default_logger.rb    Rail0::LogEntry + Rail0::DefaultLogger (Logger subclass) for `logger:`
-  api_error.rb         Rail0::ApiError (code/title/detail/body + #hint)
+  api_error.rb         Rail0::ApiError (status/error/title/detail/retry_after/body + #hint)
   unexpected_response_error.rb Rail0::UnexpectedResponseError — a 2xx that is not what the call expects
   wait_timeout_error.rb Rail0::WaitTimeoutError — wait_until_settled reached its deadline
   response_body.rb     parses a body and checks its shape

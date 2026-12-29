@@ -209,7 +209,7 @@ module Rail0
     # applies it too.
     #
     # The unit is the smallest of the chain's native currency. On Arc that is USDC with 18
-    # decimals (not the token's 6): 0.05 USDC is 50000000000000000.
+    # decimals (not the token's 6): 0.20 USDC is 200000000000000000.
     # @param fields [Hash] the string-keyed transaction
     # @param max_fee_wei [Integer, String, nil]
     def self.check_network_fee(fields, max_fee_wei)

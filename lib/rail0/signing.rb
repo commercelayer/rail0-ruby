@@ -270,7 +270,7 @@ module Rail0
     # @param max_fee_wei [Integer, String, nil] Refuse to sign when gas_limit × max_fee_per_gas,
     #   the most the network can charge, exceeds this; nil (the default) sets no limit. In the
     #   smallest unit of the chain's native currency: on Arc that is USDC with 18 decimals,
-    #   so 0.05 USDC is 50000000000000000.
+    #   so 0.20 USDC is 200000000000000000.
     # @return [String] 0x-prefixed RLP-encoded signed transaction.
     def self.sign_transaction(unsigned_transaction, private_key, payment: nil, operation: nil, amount: nil,
                               max_fee_wei: nil)
