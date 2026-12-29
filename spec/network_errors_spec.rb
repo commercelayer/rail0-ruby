@@ -1,7 +1,9 @@
 # frozen_string_literal: true
 
 require "socket"
+require "fileutils"
 require "open3"
+require "tmpdir"
 require "rbconfig"
 
 RSpec.describe "failures without an HTTP answer" do
@@ -71,14 +73,42 @@ end
 RSpec.describe "loading the signing gems without Bundler" do
   # Ruby 4 ships an openssl that eth refuses, and the first require of it used to win.
   # Gem paths are passed on by hand: Bundler may have installed the gems outside the default ones.
-  def ruby(script)
-    env = { "RUBYOPT" => nil, "RUBYLIB" => nil, "BUNDLE_GEMFILE" => nil, "GEM_PATH" => Gem.path.join(File::PATH_SEPARATOR) }
+  # BUNDLER_SETUP is how a child process is put back under Bundler.
+  def ruby(script, *gem_dirs)
+    env = { "RUBYOPT" => nil, "RUBYLIB" => nil, "BUNDLE_GEMFILE" => nil, "BUNDLER_SETUP" => nil,
+            "GEM_PATH" => [*gem_dirs, *Gem.path].join(File::PATH_SEPARATOR) }
     Open3.capture2e(env, RbConfig.ruby, "-I", File.expand_path("../lib", __dir__), "-e", script)
   end
 
   it "loads rail0/signing after rail0" do
     out, status = ruby('require "rail0"; require "rail0/signing"; print Rail0::Signing')
     expect([out, status.success?]).to eq(["Rail0::Signing", true])
+  end
+
+  # The unrelated `siwe` gem also ships a siwe.rb, without the classes the login uses.
+  describe "with the unrelated siwe gem installed" do
+    before do
+      FileUtils.mkdir_p([File.join(gems, "specifications"), File.join(gems, "gems/siwe-99.0.0/lib")])
+      File.write(File.join(gems, "gems/siwe-99.0.0/lib/siwe.rb"), "module Siwe; class Message; end; end")
+      spec = Gem::Specification.new("siwe", "99.0.0") { |s| s.files = ["lib/siwe.rb"] }
+      File.write(File.join(gems, "specifications/siwe-99.0.0.gemspec"), spec.to_ruby)
+    end
+
+    after { FileUtils.remove_entry(gems) }
+
+    let(:gems) { Dir.mktmpdir }
+    let(:load_deps) { "Rail0::Resources::Auth.allocate.send(:ensure_signing_deps!)" }
+
+    it "loads siwe-rb" do
+      out, status = ruby("require 'rail0'; #{load_deps}; print Siwe::Parser", gems)
+      expect([out, status.success?]).to eq(["Siwe::Parser", true])
+    end
+
+    it "names the gem to remove when the other one was loaded first" do
+      out, = ruby("gem 'siwe', '99.0.0'; require 'siwe'; require 'rail0'; " \
+                  "begin; #{load_deps}; rescue LoadError => e; print e.message; end", gems)
+      expect(out).to include("unrelated 'siwe' gem was loaded first")
+    end
   end
 end
 

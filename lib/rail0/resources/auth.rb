@@ -273,6 +273,8 @@ module Rail0
         original_verbose = $VERBOSE
         $VERBOSE = nil
         require "eth"
+        # The unrelated `siwe` gem has a siwe.rb too: name the gem, or the require may take that one.
+        gem "siwe-rb", "~> 0.2"
         require "siwe"
         # rubocop:disable Lint/Void -- referencing these constants IS the point: it forces the
         # autoloaded parser/message files to load here, while warnings are muted, instead of
@@ -280,6 +282,11 @@ module Rail0
         Siwe::Parser
         Siwe::Message
         # rubocop:enable Lint/Void
+      rescue NameError => e
+        raise unless e.name == :Parser
+
+        raise LoadError, "client.auth.login needs the 'siwe-rb' gem, but the unrelated 'siwe' gem was loaded first. " \
+                         "Remove 'siwe', or do not require it before signing in."
       rescue LoadError => e
         raise e,
               EthGem.load_error_message(
