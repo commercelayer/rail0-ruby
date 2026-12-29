@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 require "json"
+require_relative "openssl_version"
+require_relative "eth_gem"
 
 begin
   original_verbose = $VERBOSE
@@ -8,7 +10,9 @@ begin
   require "eth"
 rescue LoadError => e
   raise e,
-        "Rail0::Signing requires the 'eth' gem. Add `gem 'eth', '~> 0.5'` to your Gemfile."
+        Rail0::EthGem.load_error_message(
+          e, "Rail0::Signing requires the 'eth' gem. Add `gem 'eth', '~> 0.5'` to your Gemfile."
+        )
 ensure
   $VERBOSE = original_verbose
 end

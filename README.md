@@ -36,6 +36,9 @@ gem "eth",     "~> 0.5"
 gem "siwe-rb", "~> 0.2"
 ```
 
+Without Bundler, require `rail0` before anything else that loads `openssl`: Ruby 4 ships a
+newer `openssl` than `eth` accepts, and `rail0` picks the right one when it is loaded first.
+
 The gem is **`rail0-sdk`**; the require path is **`rail0`**:
 
 ```ruby
@@ -1405,7 +1408,8 @@ broadcast may already be in flight.
 
 **A success whose body is lost is an error.** When the connection is cut after the gateway
 has answered, or a success arrives empty (a `204` aside), the call raises `EOFError`; it used
-to return `nil`. A stalled body raises `Net::ReadTimeout`.
+to return `nil`. A stalled body raises `Net::ReadTimeout`,
+after `timeout` seconds: nothing is sent a second time unless `max_retries` says so.
 
 **`max_retries` repeats reads only.** A write that got no answer, or lost it, may have been
 carried out: read the payment or payout before sending it again.
@@ -1427,6 +1431,8 @@ lib/rail0/
   error_hints.rb       Rail0.describe_error — per-code next steps, shared with the other SDKs
   amount.rb            BigDecimal amounts as plain decimals
   backoff.rb           Rail0::Backoff — retry delays and 429 jitter
+  openssl_version.rb   picks the openssl that the eth gem accepts, when eth is installed
+  eth_gem.rb           why an optional signing gem did not load
   webhook_signature.rb Rail0::WebhookSignature — delivery verification
   signing.rb           EIP-3009 + EIP-1559 signing (requires 'eth')
   tx_verify.rb         Rail0::TxVerify — pre-sign check of an unsigned transaction

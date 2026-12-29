@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-require "openssl"
+require_relative "openssl_version"
 
 module Rail0
   # Verification for the signature the gateway puts on every webhook delivery.

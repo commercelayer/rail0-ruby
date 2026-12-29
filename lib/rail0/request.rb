@@ -3,6 +3,8 @@
 require "net/http"
 require "uri"
 require "forwardable"
+require "zlib"
+require_relative "openssl_version"
 require_relative "api_error"
 require_relative "backoff"
 require_relative "default_logger"
@@ -19,10 +21,14 @@ module Rail0
   class Request
     extend Forwardable
 
+    # The ways an exchange fails without an HTTP answer. IOError covers EOFError; Zlib::Error
+    # is a compressed body that arrived damaged.
     ERRORS = [
-      SocketError, Errno::ECONNREFUSED, Errno::ETIMEDOUT,
-      Net::OpenTimeout, Net::ReadTimeout, Net::WriteTimeout, OpenSSL::SSL::SSLError,
-      EOFError, Errno::ECONNRESET, Errno::EPIPE
+      SocketError, IOError, OpenSSL::SSL::SSLError, Zlib::Error,
+      Net::OpenTimeout, Net::ReadTimeout, Net::WriteTimeout,
+      Net::HTTPBadResponse, Net::HTTPHeaderSyntaxError,
+      Errno::ECONNREFUSED, Errno::ECONNRESET, Errno::ECONNABORTED, Errno::EPIPE, Errno::ETIMEDOUT,
+      Errno::EHOSTUNREACH, Errno::ENETUNREACH, Errno::EHOSTDOWN, Errno::ENETDOWN, Errno::EADDRNOTAVAIL
     ].freeze
 
     TYPES = { get: Net::HTTP::Get, post: Net::HTTP::Post,
@@ -216,8 +222,9 @@ module Rail0
       http.open_timeout  = timeout
       http.read_timeout  = timeout
       http.write_timeout = timeout
-      # Net::HTTP repeats PUT and DELETE once by itself, unseen by max_retries and the logger.
-      http.max_retries = 0 unless method == :get
+      # Net::HTTP repeats GET, PUT and DELETE once by itself, unseen by max_retries and the
+      # logger: a read that stalled took twice its timeout.
+      http.max_retries = 0
       # Its default hands over a body shorter than its Content-Length as if it were whole:
       # cut right after the headers it read as nil, so a submitted payout looked like a
       # success with no answer. (Ruby 3.0 lacks the switch; checked_body covers it there.)
