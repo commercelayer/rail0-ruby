@@ -32,10 +32,12 @@ module Rail0
   # this logger does that: a callable of your own receives the bodies as they are.
   class DefaultLogger < Logger
     # Keys whose value is never printed, at any depth of a request or response body.
-    # +message+ is the SIWE message, half of a sign-in proof. +token+ is a session as often
-    # as a token address, and the key alone does not say which.
+    # +message+ is the SIWE message, half of a sign-in proof. +token+ is a session or a
+    # sign-up link, except where it is a token's address (0x and 40 hex digits), which is public.
     MASKED_KEYS = %w[token shared_secret signature signed_transaction message private_key authorization].freeze
     MASK        = "[redacted]"
+    ADDRESS     = /\A0x\h{40}\z/i
+    private_constant :ADDRESS
 
     def initialize(logdev = $stdout, *args, **kwargs)
       super
@@ -71,10 +73,16 @@ module Rail0
     # A masked copy: the entry's own body goes on to the caller.
     def masked(value)
       case value
-      when Hash  then value.to_h { |k, v| [k, MASKED_KEYS.include?(k.to_s.downcase) ? MASK : masked(v)] }
+      when Hash  then value.to_h { |k, v| [k, secret?(k.to_s.downcase, v) ? MASK : masked(v)] }
       when Array then value.map { |v| masked(v) }
       else value
       end
+    end
+
+    def secret?(key, value)
+      return false if key == "token" && value.is_a?(String) && value.match?(ADDRESS)
+
+      MASKED_KEYS.include?(key)
     end
   end
 

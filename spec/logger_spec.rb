@@ -34,6 +34,19 @@ RSpec.describe "The logger" do
     expect(request[:signature]).to eq("0xsig")
   end
 
+  it "shows a token that is an address, and nothing else that looks like one" do
+    out     = StringIO.new
+    client  = Rail0::Client.new(base_url: BASE_URL, logger: Rail0::DefaultLogger.new(out))
+    address = "0x3600000000000000000000000000000000000000"
+    client.payouts.submit("p1", { token: address, nested: [{ "token" => address.sub("36", "AB") }],
+                                  private_key: address.sub("36", "11"), signature: address.sub("36", "22") })
+    client.payouts.submit("p1", { token: "#{address.sub('36', '33')}00" })
+    client.payouts.submit("p1", { token: "#{address.sub('36', '44')}\n" })
+
+    expect(out.string).to include(address, address.sub("36", "AB"))
+    expect(out.string).not_to match(/0x(11|22|33|44)0/)
+  end
+
   it "gives a custom logger the raw bodies" do
     entries = []
     Rail0::Client.new(base_url: BASE_URL, logger: ->(e) { entries << e }).payouts.submit("p1", { signature: "0xsig" })

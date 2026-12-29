@@ -1267,7 +1267,7 @@ client = Rail0::Client.new(
 
 `Rail0::DefaultLogger` prints the bodies with `[redacted]` in place of every `token`,
 `shared_secret`, `signature`, `signed_transaction`, `message`, `private_key` and
-`authorization`, at any depth (a payment's `token`, an address, is masked too). **Your own
+`authorization`, at any depth (a `token` that is an address, `0x` and 40 hex digits, is public and stays). **Your own
 logger gets the bodies as they are**, session tokens and signatures included: mask them
 before writing them anywhere.
 
