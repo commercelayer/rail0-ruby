@@ -327,17 +327,15 @@ module Rail0
 
     # Warns, once per process and per kind, that a signature was made without the caller's own
     # amount: the payload or the payout was then compared only with the record the same
-    # gateway sent. The same :deprecated category as the blind forms, so silent unless
-    # enabled; not counted as given while silent.
+    # gateway sent. A plain warning, not a :deprecated one like the blind forms':
+    # Ruby hides that category by default, and this is about money, not about an old call.
     UNCHECKED_WARNED = {} # rubocop:disable Style/MutableConstant -- the once-per-process memory
     UNCHECKED_LOCK   = Mutex.new
     private_constant :UNCHECKED_WARNED, :UNCHECKED_LOCK
 
     def self.warn_unchecked_amount(kind, message)
-      return unless Warning[:deprecated]
-
       first = UNCHECKED_LOCK.synchronize { UNCHECKED_WARNED[kind] ? false : UNCHECKED_WARNED[kind] = true }
-      warn(message, category: :deprecated) if first
+      warn(message) if first
     end
 
     def self.warn_unchecked_proof(payout, amount)
@@ -419,7 +417,7 @@ module Rail0
     # @param payment [Hash] the payment record the authorization is for
     # @param amount [String, nil] the human decimal YOU asked for, on a create as on a refund.
     #   Nil compares with the payment's own amount, which the same gateway sent: a wrong one
-    #   passes (a +:deprecated+ warning says so, once per process).
+    #   passes (a warning says so, once per process).
     # @return [Eip3009Signature]
     def self.sign_signing_payload(signing_payload, private_key, payment:, amount: nil)
       signer = signer_for(private_key)

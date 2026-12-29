@@ -38,17 +38,13 @@ RSpec.describe "Signing without amount:" do
     err.lines.grep(/without amount:/)
   end
 
-  it "warns once for the payloads and once for the proofs, and still signs" do
-    lines = warnings("Warning[:deprecated] = true; 3.times { payload }; 3.times { payout }")
+  it "warns by default, once for the payloads and once for the proofs, and still signs" do
+    lines = warnings("3.times { payload }; 3.times { payout }")
     expect(lines).to match([/sign_signing_payload/, /sign_payout/])
   end
 
   it "says nothing when amount: is given, or for a payout that is not a proof" do
-    expect(warnings('Warning[:deprecated] = true; payload(amount: "1"); payout(amount: "0.000001", decimals: 6); ' \
+    expect(warnings('payload(amount: "1"); payout(amount: "0.000001", decimals: 6); ' \
                     'payout(payout: { purpose: "payout" })')).to be_empty
-  end
-
-  it "does not count a warning given while the category was off" do
-    expect(warnings("Warning[:deprecated] = false; payload; Warning[:deprecated] = true; payload").size).to eq(1)
   end
 end

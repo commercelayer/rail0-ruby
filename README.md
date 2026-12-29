@@ -1194,8 +1194,7 @@ client.payments.sign(payment[:rail0_id], { signature: sig.to_hex })
 
 **Pass `amount:` every time.** Without it the authorization is compared only with the amount
 in the payment, which the same gateway sent, so a wrong one passes. Signing a payload, or a
-proof payout, without it gives a `:deprecated` warning, once per process (Ruby hides that
-category unless `Warning[:deprecated] = true` or `-W:deprecated`).
+proof payout, without it prints a warning on stderr, once per process.
 
 **Limit the network fee with `max_fee_wei:`.** `sign_transaction`, `sign_payout` and
 `payouts.sign_and_submit` then refuse a transaction whose `gas_limit` × `max_fee_per_gas`,
