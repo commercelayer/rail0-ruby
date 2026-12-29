@@ -157,8 +157,9 @@ module Rail0
     end
 
     # @return [Integer, nil] the Retry-After header as whole seconds, when it is a
-    #   positive number of a day at most (see Backoff.positive_number). HTTP-date form is not parsed: the gateway never sends one, and
-    #   guessing at a date would be worse than admitting we have no instruction.
+    #   positive number of a day at most (see Backoff.positive_number). HTTP-date form is
+    #   not parsed: the gateway never sends one, and guessing at a date would be worse than
+    #   admitting we have no instruction.
     def retry_after_seconds(response)
       seconds = Backoff.positive_number(response["retry-after"])
       seconds&.round
