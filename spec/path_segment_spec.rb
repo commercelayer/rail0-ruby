@@ -54,7 +54,7 @@ RSpec.describe Rail0::Resources::Query do
 
     before do
       stub_request(:any, /api\.rail0\.xyz/)
-        .to_return(status: 200, body: "{}", headers: { "Content-Type" => "application/json" })
+        .to_return(status: 200, body: '{"id":"x"}', headers: { "Content-Type" => "application/json" })
     end
 
     def wire_path(verb)

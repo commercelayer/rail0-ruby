@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require_relative "cursor_walk"
 require_relative "query"
 
 module Rail0
@@ -20,6 +21,7 @@ module Rail0
     # longer exists).
     class Events
       include Query
+      include CursorWalk
 
       attr_reader :http
 
@@ -39,6 +41,24 @@ module Rail0
       #   next_cursor: } }
       def list(after: nil, since: nil, topic: nil, per_page: nil)
         http.get_list("/events#{build_query(after: after, since: since, topic: topic, per_page: per_page)}")
+      end
+
+      # Every event after +after+, oldest first, until caught up.
+      #
+      #   client.events.list_all(after: last_id).each { |event| handle(event); last_id = event[:id] }
+      #
+      # It ends when no more are waiting: call it again later with the id of the last event
+      # handled.
+      # @param after [String, nil] The id of the last event already handled; nil starts from the
+      #   oldest event kept, or from +since+.
+      # @param since [String, nil] As on {list}.
+      # @param topic [String, Array<String>, nil] As on {list}.
+      # @param per_page [Integer, nil] Events per request.
+      # @yieldparam event [Hash]
+      # @return [Enumerator] when no block is given; pages are fetched as they are reached.
+      def list_all(after: nil, since: nil, topic: nil, per_page: 100, &block)
+        walk_cursor("/events", after,
+                    ->(cursor) { list(after: cursor, since: since, topic: topic, per_page: per_page) }, &block)
       end
     end
   end

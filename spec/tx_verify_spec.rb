@@ -172,13 +172,15 @@ RSpec.describe Rail0::TxVerify do
         .to raise_error(Rail0::TxVerify::RefusedSignature, /without the payment/)
     end
 
-    it "skips what the payment record cannot support, but never the value or `to` check" do
-      bare = { rail0_contract: contract }
-      expect { verify(unsigned, pay: bare, signer_address: nil) }.not_to raise_error
-      expect { verify(unsigned(value: 1), pay: bare, signer_address: nil) }
-        .to raise_error(Rail0::TxVerify::RefusedSignature, /attaches native currency/)
-      ["", "0x", "not-an-id", "0xabc", nil].each do |id|
-        expect { verify(unsigned, pay: bare.merge(rail0_id: id)) }.not_to raise_error
+    it "refuses a payment record that cannot back a comparison" do
+      expect { verify(unsigned, pay: payment) }.not_to raise_error
+      [nil, 0, ""].each do |chain_id|
+        expect { verify(unsigned, pay: payment.merge(chain_id: chain_id)) }
+          .to raise_error(Rail0::TxVerify::RefusedSignature, /without the payment's chain_id/)
+      end
+      [nil, "", "0x", "not-an-id", "0xabc", "0x#{'zz' * 32}"].each do |id|
+        expect { verify(unsigned, pay: payment.merge(rail0_id: id)) }
+          .to raise_error(Rail0::TxVerify::RefusedSignature, /without the payment's rail0_id/)
       end
     end
 
@@ -255,6 +257,48 @@ RSpec.describe Rail0::TxVerify do
       upper = Rail0::Signing.sign_transaction(unsigned(to: contract.upcase), VERIFY_KEY,
                                               payment: payment, operation: "void")
       expect(upper).to eq(Rail0::Signing.sign_transaction(unsigned, VERIFY_KEY, payment: payment, operation: "void"))
+    end
+
+    # gas_limit 200_000 × max_fee_per_gas 2 gwei.
+    describe "max_fee_wei:" do
+      let(:fee) { 400_000_000_000_000 }
+
+      def sign(limit, **overrides)
+        Rail0::Signing.sign_transaction(unsigned(**overrides), VERIFY_KEY, payment: payment, operation: "void",
+                                                                           max_fee_wei: limit)
+      end
+
+      it "signs up to the limit and refuses above it, naming both figures" do
+        expect(sign(fee)).to eq(sign(nil))
+        expect(sign(fee.to_s)).to eq(sign(nil))
+        expect { sign(fee - 1) }.to raise_error(
+          Rail0::TxVerify::RefusedSignature,
+          /\Arefusing to sign: the network fee could reach #{fee} wei, above your limit of #{fee - 1}/
+        )
+        expect { sign(0) }.to raise_error(Rail0::TxVerify::RefusedSignature)
+      end
+
+      it "counts in whole numbers, however large" do
+        price = (10**30) + 1
+        expect { sign((200_000 * price) - 1, max_fee_per_gas: price.to_s) }
+          .to raise_error(Rail0::TxVerify::RefusedSignature, /reach #{200_000 * price} wei/)
+        expect { sign(200_000 * price, max_fee_per_gas: price.to_s) }.not_to raise_error
+      end
+
+      [nil, "", "abc", 1.5, -1].each do |value|
+        it "refuses when a figure is #{value.inspect}" do
+          %i[gas_limit max_fee_per_gas].each do |field|
+            expect { sign(10**30, field => value) }
+              .to raise_error(Rail0::TxVerify::RefusedSignature, /cannot check the network fee/)
+          end
+        end
+      end
+
+      it "raises on a limit it cannot read, and never signs blindly because of it" do
+        ["", "0.05", 0.05, -1].each { |limit| expect { sign(limit) }.to raise_error(ArgumentError, /max_fee_wei/) }
+        expect { Rail0::Signing.sign_transaction(unsigned, VERIFY_KEY, max_fee_wei: fee) }
+          .to raise_error(Rail0::TxVerify::RefusedSignature)
+      end
     end
 
     it "warns, as a :deprecated category warning, when called blind" do

@@ -217,7 +217,7 @@ module Rail0
         refuse("the payment's token decimals are unknown, so the authorization's amount cannot be checked " \
                "(fetch the payment with payments.get first)")
       end
-      TxVerify.to_base_units(amount.to_s, Integer(pay[:decimals]))
+      TxVerify.to_base_units(Amount.plain(amount).to_s, Integer(pay[:decimals]))
     end
 
     private_class_method :expected_base_units

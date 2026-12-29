@@ -143,6 +143,18 @@ module Rail0
     "invalid_amount" => "the amount is not valid: base units (digits only, below 2^120) for min_amount, a positive decimal within the token's decimals elsewhere",
     "invalid_transaction" => "the signed transaction could not be decoded, or its sender is not allowed here — sign the prepare's unsigned_transaction unmodified with the right wallet",
     "unknown_chain" => "that chain id is not configured on this gateway — see chains.list",
+    "payout_in_progress" => "a transfer from this wallet in this token is still on its way — follow the payout named by `payout_id` in the error body, and prepare the next one once it is confirmed or failed",
+    "payout_fee_above_prepared" => "the signed transfer allows a higher network fee than the prepared one, and on this chain the fee is paid in the payout token — sign it with the prepared fee, or prepare the payout again",
+    "fee_changed" => "the network fee moved while the payout was being prepared — prepare it again",
+    "token_expired" => "the session token has expired — sign in again",
+    "token_revoked" => "this session was signed out — sign in again",
+    "invalid_token" => "the bearer token could not be verified — sign in again",
+    "missing_authorization" => "this endpoint needs a session — sign in first",
+    "account_required" => "the signed-in wallet is not attached to an account, and this endpoint needs one",
+    "foreign_transaction_hash" => "the reported transaction exists on-chain but does not operate on this payment — check that it is the hash of the transaction you just broadcast",
+    "invalid_payment_windows" => "a payment window is out of bounds, or the refund window does not exceed the authorization window by at least a day",
+    "default_payment_method" => "the wallet's default payment method cannot be unset, disabled or removed directly — make another token the default first",
+    "invalid_cursor" => "a cursor page (after) cannot be combined with page or a sort other than -created_at — drop one, or use the previous page's x-next-cursor",
     # A BARE forbidden is not a party mismatch: the gateway split those into codes of
     # their own (not_the_payee, not_the_payer, wallet_deactivated, account_deactivated,
     # not_your_account) because they need different fixes. This entry kept describing

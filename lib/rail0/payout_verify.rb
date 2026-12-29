@@ -57,13 +57,17 @@ module Rail0
     #   only this comparison (the gateway chose the amount: a proof, or the balance)
     # @param decimals [Integer, nil] the token's decimals, required with an explicit +amount+
     # @param signer [String, nil] the address of the key about to sign, or nil to skip
+    # @param max_fee_wei [Integer, String, nil] refuse a network fee above this (see
+    #   {TxVerify.check_network_fee}), or nil to skip
     # @return [Hash] the transaction, string-keyed
-    def self.verify(unsigned_transaction, payout:, destination: nil, amount: nil, decimals: nil, signer: nil)
+    def self.verify(unsigned_transaction, payout:, destination: nil, amount: nil, decimals: nil, signer: nil,
+                    max_fee_wei: nil)
       tx  = parse(unsigned_transaction)
       pay = payout_fields(payout)
       check_destination(pay, destination) unless destination.nil?
       check_amount(pay[:amount], amount, decimals)
       check_header(tx, pay, signer)
+      TxVerify.check_network_fee(tx, max_fee_wei)
       check_call(tx["data"], pay[:address], pay[:amount])
       tx
     end
@@ -125,7 +129,7 @@ module Rail0
       if decimals.nil?
         refuse("the token's decimals are unknown, so the payout amount #{amount.to_s.inspect} cannot be checked")
       end
-      want = Integer(TxVerify.to_base_units(amount.to_s, Integer(decimals)), 10)
+      want = Integer(TxVerify.to_base_units(Amount.plain(amount).to_s, Integer(decimals)), 10)
       return if want == payout_units
 
       refuse("the payout moves #{payout_units} base units but you asked for #{want}")

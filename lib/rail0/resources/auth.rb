@@ -38,6 +38,10 @@ module Rail0
       # signature cannot be replayed to sign its address out everywhere.
       REVOKE_ALL_STATEMENT = "Sign out of RAIL0 everywhere"
 
+      # The SIWE statement for claiming a merchant account — POST /claim. Its own, for the
+      # reason the others are separate.
+      CLAIM_STATEMENT = "Claim this RAIL0 merchant account with this wallet"
+
       attr_reader :http
 
       def initialize(http)
@@ -48,7 +52,7 @@ module Rail0
       # Fetch a single-use SIWE nonce from the API (POST /auth/nonces).
       # @return [Hash] { nonce:, expires_at: }
       def nonce
-        http.post("/auth/nonces", {})
+        http.post("/auth/nonces", {}, key: :nonce)
       end
 
       # Submit a pre-built SIWE message and its signature, returning a JWT.
@@ -61,8 +65,55 @@ module Rail0
       # normalized here to a boolean so a standard login reads false rather than nil.
       # Visibility only — every gated route re-checks the grant per request.
       def verify(message:, signature:)
-        session = http.post("/auth", { message: message, signature: signature })
-        session.merge(admin: session[:admin] == true)
+        session = http.post("/auth", { message: message, signature: signature }, key: :token)
+        with_admin_flag(session)
+      end
+
+      # Ask for a merchant account (POST /signup). The gateway emails a link; the account is
+      # created when the link is claimed ({claim} / {claim_with_key}) by the wallet named here.
+      #
+      # Sent without an Authorization header, even by a client that has one: the same route
+      # with an operator's token is an invite, and any other token is refused.
+      #
+      # Where the gateway has sign-up switched off the route answers 404.
+      # @param name [String] The account's name, unique.
+      # @param email [String] Where the link is sent.
+      # @param address [String] The merchant's wallet (0x…). The claim must be signed by it.
+      # @return [Hash] { status: } — "check_your_email", the same whether or not the email
+      #   already has an account.
+      def signup(name:, email:, address:)
+        http.post("/signup", { name: name, email: email, address: address }, anonymous: true)
+      end
+
+      # Complete a sign-up, or an operator's invite, with a SIWE proof you built yourself
+      # (POST /claim, no session needed). Creates the account and returns a session, as
+      # {verify} does; claiming a completed request again is a login.
+      #
+      # The message must carry {CLAIM_STATEMENT} and be signed by the wallet the request names.
+      # @param token [String] The token in the emailed link (after "#").
+      # @param message [String] EIP-4361 message.
+      # @param signature [String] 0x-prefixed hex signature.
+      # @param terms_version [String] The version of the terms the merchant accepted.
+      # @return [Hash] { token:, address:, account_id:, name:, expires_at:, admin: }. Not kept by
+      #   the client, as after {login}: build the next one with +token+.
+      def claim(token:, message:, signature:, terms_version:)
+        session = http.post("/claim", { token: token, message: message, signature: signature,
+                                        terms_version: terms_version }, key: :token, anonymous: true)
+        with_admin_flag(session)
+      end
+
+      # {claim} with the proof made here, as {login} does: nonce, message, signature.
+      #
+      # Requires the optional 'eth' and 'siwe-rb' gems.
+      # @param token [String] The token in the emailed link (after "#").
+      # @param private_key [String] 0x-prefixed hex key OF THE WALLET THE REQUEST NAMES.
+      # @param domain [String] Host of the API server; same meaning as {login}.
+      # @param terms_version [String] The version of the terms the merchant accepted.
+      # @param chain_id [Integer] Same meaning and default as {login}.
+      # @return [Hash] The session, as {claim}.
+      def claim_with_key(token:, private_key:, domain:, terms_version:, chain_id: 1)
+        message, signature = sign_proof(private_key, domain, chain_id, CLAIM_STATEMENT)
+        claim(token: token, message: message, signature: signature, terms_version: terms_version)
       end
 
       # End the session whose token this client carries.
@@ -191,7 +242,11 @@ module Rail0
 
       private
 
-      # The shared core of every SIWE handshake (login, prove_address, revoke_all).
+      def with_admin_flag(session)
+        session.merge(admin: session[:admin] == true)
+      end
+
+      # The shared core of every SIWE handshake (login, prove_address, revoke_all, claim).
       # Everything but the STATEMENT is identical, which is precisely why the
       # statement is a parameter and never a default — see the note on the constants.
       def sign_proof(private_key, domain, chain_id, statement)

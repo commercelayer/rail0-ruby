@@ -1,6 +1,9 @@
 # frozen_string_literal: true
 
+require_relative "../amount"
+require_relative "cursor_walk"
 require_relative "query"
+require_relative "settling"
 
 module Rail0
   module Resources
@@ -19,6 +22,8 @@ module Rail0
       private_constant :UNSET
 
       include Query
+      include CursorWalk
+      include Settling
 
       # Operations accepted by the prepare/submit endpoints.
       OPERATIONS = %w[authorize capture charge void release refund].freeze
@@ -77,7 +82,8 @@ module Rail0
       # @param after [String, nil] Cursor paging: the previous page's `meta[:next_cursor]`.
       #   Walks newest first at a constant cost per page, with no total (`total` reads 0);
       #   `page:` and any `sort:` other than "-created_at" beside it are 422 `invalid_cursor`.
-      #   Omit it on the first page (pass `per_page:` alone) and follow `next_cursor` until nil.
+      #   Pass "" for the FIRST page (nil asks for page-number paging, which answers no cursor)
+      #   and follow `next_cursor` until nil. {list_all} does that walking.
       # @return [Hash] { data: Array<Hash>, meta: { page:, per_page:, total:, total_pages:, links:,
       #   next_cursor: } }. Each row
       #   carries, besides the payment fields, `chain_id`, `decimals` (Integer, or nil when
@@ -102,6 +108,20 @@ module Rail0
         http.get_list("/payments#{query}")
       end
 
+      # Every payment matching the filters, newest first, walking the pages by cursor.
+      #
+      #   client.payments.list_all(status: "authorized").each { |payment| puts payment[:rail0_id] }
+      #   client.payments.list_all.first(10)   # one page fetched, no more
+      #
+      # @param filters [Hash] The filters of {list}, +per_page:+ included (default 100 here).
+      #   +page:+ raises ArgumentError.
+      # @yieldparam payment [Hash]
+      # @return [Enumerator] when no block is given; pages are fetched as they are reached.
+      def list_all(per_page: 100, after: "", **filters, &block)
+        refuse_page!(filters)
+        walk_cursor("/payments", after.to_s, ->(cursor) { list(per_page: per_page, after: cursor, **filters) }, &block)
+      end
+
       # Create a payment. Returns the record — when still unsigned it embeds the
       # EIP-3009 +signing_payload+ for the payer to sign.
       #
@@ -121,9 +141,9 @@ module Rail0
       # @param fields [Hash] Field keywords, used when +params+ is omitted.
       # @return [Hash]
       def create(params = nil, idempotency_key: nil, **fields)
-        body    = params || fields
+        body    = Amount.plain_in(params || fields)
         headers = idempotency_key ? { "Idempotency-Key" => idempotency_key } : {}
-        http.post("/payments", body, headers: headers)
+        http.post("/payments", body, headers: headers, key: :id)
       end
 
       # Fetch current payment state (DB status + live on-chain amounts + transactions).
@@ -132,7 +152,29 @@ module Rail0
       #   (Integer or nil — divide `amount`, `capturable_amount` and `refundable_amount` by
       #   10**decimals to render them) and `in_flight` (Boolean — see {list}).
       def get(id)
-        http.get("/payments/#{segment(id)}")
+        http.get("/payments/#{segment(id)}", key: :id)
+      end
+
+      # Wait for a payment to settle: reads it every +interval+ seconds until +in_flight+ is false, and returns
+      # it. The first read is immediate.
+      #
+      # It says nothing about SUCCESS: a failed operation leaves +status+ where it was and
+      # sets +last_error_code+. Read both.
+      #
+      # A read that fails for the network, a 429 (its Retry-After is honored) or a 5xx is tried
+      # again until the deadline; any other error is raised at once. A read already under way
+      # at the deadline runs to the client's own +timeout+.
+      # @param id [String] Payment UUID or rail0_id.
+      # @param timeout [Numeric] Seconds to wait in all.
+      # @param interval [Numeric] Seconds between reads, greater than 0.
+      # @return [Hash] The payment, as {get} answers it.
+      # @raise [Rail0::WaitTimeoutError] at the deadline, carrying the +id+ and the +last+ record
+      #   read. The operation may still complete.
+      def wait_until_settled(id, timeout: 300, interval: 3)
+        # `== false`, not falsy: a missing in_flight says nothing, least of all "settled".
+        poll_until_settled("payment", id, "/payments/#{segment(id)}",
+                           timeout: timeout, interval: interval,
+                           settled: ->(payment) { payment[:in_flight] == false })
       end
 
       # Set or clear a payment's off-chain fields (PATCH /payments/{id}).
@@ -164,7 +206,7 @@ module Rail0
                 "at least one of description, merchant_note, reference or reference_origin is required"
         end
 
-        http.patch("/payments/#{segment(id)}", body)
+        http.patch("/payments/#{segment(id)}", body, key: :id)
       end
 
       # List on-chain transactions for a payment.
@@ -195,7 +237,7 @@ module Rail0
       # @param transaction_id [String] Transaction UUID.
       # @return [Hash]
       def get_transaction(id, transaction_id)
-        http.get("/payments/#{segment(id)}/transactions/#{segment(transaction_id)}")
+        http.get("/payments/#{segment(id)}/transactions/#{segment(transaction_id)}", key: :id)
       end
 
       # Re-enqueue a stuck broadcast
@@ -220,7 +262,7 @@ module Rail0
       # @param transaction_id [String] The transaction row to redrive.
       # @return [Hash] The transaction, re-enqueued.
       def redrive(id, transaction_id)
-        http.post("/payments/#{segment(id)}/transactions/#{segment(transaction_id)}/redrive", {})
+        http.post("/payments/#{segment(id)}/transactions/#{segment(transaction_id)}/redrive", {}, key: :id)
       end
 
       # Submit the payer's EIP-712 signature (PUT /payments/{id}/sign).
@@ -228,7 +270,7 @@ module Rail0
       # @param params [Hash] { signature: "0x…" } (65-byte 0x-prefixed hex).
       # @return [Hash]
       def sign(id, params)
-        http.put("/payments/#{segment(id)}/sign", params)
+        http.put("/payments/#{segment(id)}/sign", params, key: :id)
       end
 
       # List a payment's dispute open/close history.
@@ -260,8 +302,9 @@ module Rail0
       # with different terms is refused 422 +idempotency_key_reused+. Scoped to this
       # payment. (rail0-gateway#331)
       def prepare(id, operation, body = nil, idempotency_key: nil)
+        body = Amount.plain_in(body)
         http.post("/payments/#{segment(id)}/#{segment(operation)}/prepare", body,
-                  headers: idempotency_headers(idempotency_key))
+                  headers: idempotency_headers(idempotency_key), key: prepare_key(operation, body))
       end
 
       # Broadcast a signed transaction for an operation (POST /payments/{id}/{op}); HTTP 202.
@@ -270,7 +313,7 @@ module Rail0
       # @param params [Hash] { signed_transaction: "0x…" }.
       # @return [Hash]
       def submit(id, operation, params)
-        http.post("/payments/#{segment(id)}/#{segment(operation)}", params)
+        http.post("/payments/#{segment(id)}/#{segment(operation)}", params, key: :id)
       end
 
       # Record a transaction the caller broadcast themselves (MetaMask/wallet flow)
@@ -280,7 +323,7 @@ module Rail0
       # @param params [Hash] { transaction_hash: "0x…" }.
       # @return [Hash]
       def submit_by_hash(id, operation, params)
-        http.post("/payments/#{segment(id)}/#{segment(operation)}/submitted", params)
+        http.post("/payments/#{segment(id)}/#{segment(operation)}/submitted", params, key: :id)
       end
 
       # Phase 1 — build the unsigned authorize() transaction (escrow hold).
@@ -390,7 +433,7 @@ module Rail0
       # @param params [Hash] { signed_transaction: "0x…" }.
       # @return [Hash]
       def dispute(id, params)
-        http.post("/payments/#{segment(id)}/dispute", params)
+        http.post("/payments/#{segment(id)}/dispute", params, key: :id)
       end
 
       # Phase 1 — build the unsigned closeDispute() transaction (payer only).
@@ -413,7 +456,7 @@ module Rail0
       # @param params [Hash] { signed_transaction: "0x…" }.
       # @return [Hash]
       def close_dispute(id, params)
-        http.post("/payments/#{segment(id)}/dispute/close", params)
+        http.post("/payments/#{segment(id)}/dispute/close", params, key: :id)
       end
 
       # The payer's counterpart to {#submit_by_hash}, which covers only the operations
@@ -431,7 +474,7 @@ module Rail0
       # @param params [Hash] { transaction_hash: "0x…" }.
       # @return [Hash]
       def dispute_submit_by_hash(id, params)
-        http.post("/payments/#{segment(id)}/dispute/submitted", params)
+        http.post("/payments/#{segment(id)}/dispute/submitted", params, key: :id)
       end
 
       # Report an already-broadcast close-dispute transaction by hash (payer only); HTTP 202.
@@ -439,7 +482,7 @@ module Rail0
       # @param params [Hash] { transaction_hash: "0x…" }.
       # @return [Hash]
       def close_dispute_submit_by_hash(id, params)
-        http.post("/payments/#{segment(id)}/dispute/close/submitted", params)
+        http.post("/payments/#{segment(id)}/dispute/close/submitted", params, key: :id)
       end
 
       private
@@ -453,7 +496,16 @@ module Rail0
         value = reason.to_s.strip
         body = value.empty? ? {} : { reason: value }
         http.post("/payments/#{segment(id)}/#{path}", body,
-                  headers: idempotency_headers(idempotency_key))
+                  headers: idempotency_headers(idempotency_key), key: :id)
+      end
+
+      # Every prepare answers a transaction, with its +id+, but one: the refund's first phase
+      # (no +signature+) answers the signing payload, before any transaction exists.
+      def prepare_key(operation, body)
+        return :id unless operation.to_s == "refund"
+
+        signature = body.is_a?(Hash) ? body[:signature] || body["signature"] : nil
+        signature.to_s.empty? ? nil : :id
       end
 
       # {} when no key, so an un-keyed call sends exactly the headers it sent before.

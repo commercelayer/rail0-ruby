@@ -52,7 +52,7 @@ module Rail0
       # @param id_or_address [String] Wallet UUID or 0x address.
       # @return [Hash] id, address, label, active
       def get(account_id, id_or_address)
-        http.get(wallet_path(account_id, id_or_address))
+        http.get(wallet_path(account_id, id_or_address), key: :id)
       end
 
       # Add a wallet to the account.
@@ -84,7 +84,7 @@ module Rail0
       def create(account_id, address:, message:, signature:, label: nil)
         body = { address: address, message: message, signature: signature }
         body[:label] = label unless label.nil?
-        http.post("/accounts/#{segment(account_id)}/wallets", body)
+        http.post("/accounts/#{segment(account_id)}/wallets", body, key: :id)
       end
 
       # Update a wallet's label and/or active status. Only the wallet the session signed
@@ -106,7 +106,7 @@ module Rail0
         body = {}
         body[:label]  = label  unless label.nil?
         body[:active] = active unless active.nil?
-        http.patch(wallet_path(account_id, id_or_address), body)
+        http.patch(wallet_path(account_id, id_or_address), body, key: :id)
       end
 
       # Soft-delete (deactivate) a wallet — the same as +update(active: false)+, so the
