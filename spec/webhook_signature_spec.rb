@@ -64,6 +64,24 @@ RSpec.describe Rail0::WebhookSignature do
     end
   end
 
+  describe "during a secret rotation" do
+    it "accepts the delivery under either secret" do
+      old_secret = "whsec_old"
+      previous = described_class.expected_signature(body, timestamp, old_secret)
+      expect(verify(previous_signature: previous)).to be(true)
+      expect(verify(previous_signature: previous, secret: old_secret)).to be(true)
+      expect(verify(previous_signature: previous, secret: "whsec_other")).to be(false)
+    end
+
+    it "refuses the replaced secret without the header, or on a stale delivery" do
+      old_secret = "whsec_old"
+      previous = described_class.expected_signature(body, timestamp, old_secret)
+      expect(verify(secret: old_secret)).to be(false)
+      expect(verify(previous_signature: "", secret: old_secret)).to be(false)
+      expect(verify(previous_signature: previous, secret: old_secret, now: now + 301)).to be(false)
+    end
+  end
+
   describe "malformed input" do
     it "returns false rather than raising" do
       expect(verify(timestamp: nil)).to be(false)

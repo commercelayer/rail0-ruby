@@ -18,8 +18,8 @@ module Rail0
   #
   # and, for a grace window after a secret rotation (the gateway's
   # WEBHOOK_SECRET_GRACE, one hour by default), X-Rail0-Signature-Previous: the same
-  # digest under the REPLACED secret, so an endpoint still holding the old key passes
-  # that header to {verify} instead and no delivery in flight at rotation is rejected.
+  # digest under the REPLACED secret, so an endpoint still holding the old key keeps
+  # accepting deliveries when it passes that header to {verify} as `previous_signature:`.
   # The old key signs only, and is never honoured past the window.
   #
   # The timestamp is inside the signed string on purpose: without it a captured
@@ -39,6 +39,9 @@ module Rail0
       # @param body [String] the RAW request body, exactly as received. Re-serialising
       #   a parsed hash changes key order and whitespace, and the digest with it.
       # @param signature [String] the X-Rail0-Signature header.
+      # @param previous_signature [String, nil] the X-Rail0-Signature-Previous header. The
+      #   delivery passes when EITHER signature is +secret+'s, so a rotation needs no change
+      #   in the handler.
       # @param timestamp [String, Integer] the X-Rail0-Timestamp header.
       # @param secret [String] the webhook's shared_secret.
       # @param tolerance [Integer] accepted clock skew in seconds, either direction.
@@ -46,11 +49,13 @@ module Rail0
       # @return [Boolean]
       # `verify`, not `verify?`: it is the SDK's public API and reads as the action it
       # performs (see Naming/PredicateMethod in .rubocop-shared.yml).
-      def verify(body:, signature:, timestamp:, secret:, tolerance: DEFAULT_TOLERANCE_SECONDS, now: Time.now)
+      def verify(body:, signature:, timestamp:, secret:, previous_signature: nil,
+                 tolerance: DEFAULT_TOLERANCE_SECONDS, now: Time.now)
         return false if body.nil? || secret.to_s.empty?
         return false unless fresh?(timestamp, tolerance, now)
 
-        secure_equal?(signature.to_s, expected_signature(body, timestamp, secret))
+        expected = expected_signature(body, timestamp, secret)
+        [signature, previous_signature].any? { |given| secure_equal?(given.to_s, expected) }
       end
 
       # The signature the gateway would send for this (timestamp, body). Exposed so a
