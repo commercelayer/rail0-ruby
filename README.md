@@ -49,6 +49,22 @@ require "rail0-sdk" # also works, for whoever reaches for the installed name
 RubyGems has one global namespace and no scopes, so the gem is the SDK's name rather than
 the protocol's — while `Rail0` stays the module every caller already uses.
 
+## Gateways and API reference
+
+| Gateway | Base URL | Network |
+| --- | --- | --- |
+| Test | `https://api.stg.rail0.xyz` | Arc Testnet (`5042002`), test funds only. Its data may be reset |
+| Production | `https://api.rail0.xyz` | Arc (`5042`). **Not open yet**: the address does not answer |
+
+The examples below use the production address. To run them today, use the test one, for the
+base URL and for the sign-in `domain` (`api.stg.rail0.xyz`), with chain id `5042002`; USDC has
+the same address on both networks. Test USDC, which also pays the network fees on Arc, comes
+from [Circle's faucet](https://faucet.circle.com).
+
+Every gateway publishes its full API reference, an OpenAPI 3 schema with all the routes, fields
+and error codes, at `/openapi.json`
+([test gateway](https://api.stg.rail0.xyz/openapi.json)): open it in any OpenAPI viewer.
+
 ## Quick start
 
 A full authorize → capture flow. Every on-chain operation is two-phase: a
@@ -1005,6 +1021,7 @@ def receive
   unless Rail0::WebhookSignature.verify(
     body:      raw,                                     # the RAW body, not a re-serialised hash
     signature: request.headers["X-Rail0-Signature"],
+    previous_signature: request.headers["X-Rail0-Signature-Previous"], # during a rotation
     timestamp: request.headers["X-Rail0-Timestamp"],
     secret:    ENV.fetch("RAIL0_WEBHOOK_SECRET")
   )
@@ -1026,20 +1043,10 @@ digest with it. Comparison is constant-time.
 replaced key for a grace window (`WEBHOOK_SECRET_GRACE`, one hour by default): inside it
 every delivery carries `X-Rail0-Signature` under the new key **and**
 `X-Rail0-Signature-Previous` under the old one, so an endpoint verifies with whichever key
-it has deployed and nothing in flight at rotation becomes unverifiable. Deploy the new
-secret at your pace within the window; an endpoint that still holds the old one verifies
-the previous header instead — the old key signs only, and is never honoured past the
+it has deployed and nothing in flight at rotation becomes unverifiable. Pass that header as
+`previous_signature:`, as above, and the delivery passes under either: deploy the new secret
+at your pace within the window. The old key signs only, and is never honoured past the
 window. A second rotation inside it drops the oldest key.
-
-```ruby
-verify = ->(signature) do
-  Rail0::WebhookSignature.verify(body: raw, signature: signature,
-                                 timestamp: request.headers["X-Rail0-Timestamp"],
-                                 secret: ENV.fetch("RAIL0_WEBHOOK_SECRET"))
-end
-ok = verify.call(request.headers["X-Rail0-Signature"]) ||
-     verify.call(request.headers["X-Rail0-Signature-Previous"])
-```
 
 ## Account (JWT)
 
